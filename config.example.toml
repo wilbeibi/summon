@@ -1,0 +1,80 @@
+version = 1
+
+[defaults]
+advisors = ["fable", "codex", "gemini"]
+timeout_seconds = 90
+
+[classifier]
+# "off" (default) or "jev" (uses TypeSafe Jev Choice when deterministic routes miss).
+mode = "off"
+model = "jev-latest"
+min_confidence = 0.55
+timeout_seconds = 2.0
+
+[stop_gate]
+enabled = true
+min_edited_files = 2
+review_unverified_edits = true
+review_tail_failures = true
+timeout_seconds = 75
+
+[advisors.codex]
+runner = "codex"
+model = "gpt-6.2-astra"
+skip_callers = ["codex"]
+skip_models = []
+timeout_seconds = 90
+
+[advisors.fable]
+runner = "claude"
+model = "fable"
+skip_callers = []
+skip_models = ["*fable*"]
+timeout_seconds = 90
+
+[advisors.opus]
+runner = "claude"
+model = "opus"
+skip_callers = ["claude"]
+skip_models = ["*opus*"]
+timeout_seconds = 90
+
+[advisors.gemini]
+runner = "agy"
+model = "gemini-4-carbon-high"
+skip_callers = ["agy"]
+skip_models = ["*gemini*"]
+timeout_seconds = 90
+
+[[routes]]
+name = "computer-use"
+aliases = ["cua", "gui", "browser", "ui-automation"]
+description = "GUI desktop control, browser automation, Hammerspoon, AppleScript, screenshots, mouse/keyboard actions"
+callers = ["agy", "claude"]
+advisors = ["codex", "gemini"]
+tools = ["*computer*", "*browser*", "*playwright*", "*playwriter*", "*screencapture*", "*peekaboo*"]
+paths = ["**/.hammerspoon/**", "**/browser*"]
+keywords = ["computer use", "computer-use", "hammerspoon", "osascript", "applescript", "cliclick", "agent-browser", "playwriter", "screenshot"]
+focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."
+
+[[routes]]
+name = "infra"
+aliases = ["systems", "arch", "architecture", "design"]
+description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
+callers = []
+advisors = ["fable", "codex", "gemini"]
+tools = []
+paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
+keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "tailscale", "cloudflare", "concurrency", "race condition", "rollout", "架构", "系统设计", "状态机"]
+focus = "Check layer ownership, single-writer invariants, state-machine exits (failures/timeouts/crashes), idempotent rerun convergence, and rollout compatibility."
+
+[[routes]]
+name = "prose"
+aliases = ["writing", "docs", "copy", "text", "zh", "en"]
+description = "Prose writing, essays, blog posts, Obsidian notes, documentation clarity, wording, translation, and tone polish"
+callers = []
+advisors = ["gemini", "opus", "fable"]
+tools = []
+paths = ["~/Vault/**", "**/*blog*/**", "**/README.md", "**/docs/**/*.md"]
+keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite", "润色", "行文", "措辞", "文章", "博客", "文风", "改写", "翻译"]
+focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and AI cliches without flattening the author's voice."
