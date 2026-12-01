@@ -86,6 +86,18 @@ class RoutingContractTests(unittest.TestCase):
                 ("codex",),
             ),
             (
+                "vault_requirements_note_routes_to_fable_and_carbon_plan_before_prose",
+                RoutingContext(
+                    caller="agy",
+                    caller_model="gemini-4-neon-high",
+                    cwd=str(Path.home() / "Vault"),
+                    paths_touched=(str(Path.home() / "Vault" / "Meta-Obsidian" / "FreshRSS 与 Obsidian 剪藏阅读需求.md"),),
+                    prompt_text="评审这份需求",
+                ),
+                "plan",
+                ("fable", "carbon"),
+            ),
+            (
                 "prose_in_vault_from_neon_routes_to_carbon",
                 RoutingContext(caller="agy", caller_model="gemini-4-neon-high", cwd=str(Path.home() / "Vault" / "daily"), prompt_text="整理笔记"),
                 "prose",

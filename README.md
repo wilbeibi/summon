@@ -30,8 +30,9 @@ advise budget
 ## Single & Parallel Multi-Advisor Usage
 
 ```bash
-# 1. Agent proposes a parallel Fable + Carbon plan review (0 tokens spent until confirmed)
-advise --topic plan --plan DESIGN.md "Check experiment controls and failure exits"
+# 1. Obsidian requirements / design note -> automatically routes to `plan` (Fable + Carbon in parallel)
+advise --plan "$HOME/Vault/Meta-Obsidian/FreshRSS 与 Obsidian 剪藏阅读需求.md" \
+  "检查问题定义、状态单写者归属与更简方案"
 
 # 2. Confirm as-is, narrow to one advisor to save quota, or skip
 advise confirm prop_20261201T173500Z_a1b2c3
@@ -39,7 +40,9 @@ advise confirm prop_20261201T173500Z_a1b2c3 --to carbon
 advise skip prop_20261201T173500Z_a1b2c3 --reason "small local edit"
 
 # 3. Direct immediate parallel panel (-y skips proposal when you invoke it yourself)
-advise -y --to fable,carbon --plan DESIGN.md "Compare simpler alternatives"
+advise -y --to fable,carbon --with-tools --cwd ~/Vault \
+  --plan "$HOME/Vault/Meta-Obsidian/FreshRSS 与 Obsidian 剪藏阅读需求.md" \
+  "结合 AGENTS.md 评审状态与标签归属"
 ```
 
 ## Architecture and Specification

@@ -25,8 +25,9 @@ Summon `advise` by **decision phase**, not on routine reactive steps:
 By default (`approval.mode = "propose"`), running `advise` spends **0 tokens** and prints a `prop_...` ID:
 
 ```bash
-# 1. Propose consulting the Fable + Carbon panel on a written plan (low-cost single-pass mode)
+# 1. Propose consulting the Fable + Carbon panel on a plan or Obsidian requirements note (0 tokens spent)
 advise --topic plan --plan PLAN.md "Check ablation controls and edge cases"
+advise --plan "$HOME/Vault/Meta-Obsidian/FreshRSS 与 Obsidian 剪藏阅读需求.md" "检查状态单写者归属与更简方案"
 
 # Or propose explicit parallel advisors
 advise --to fable,carbon --plan DESIGN.md "Stress-test invariants"

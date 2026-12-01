@@ -74,15 +74,15 @@ max_calls_per_5h = 15
 
 [[routes]]
 name = "plan"
-aliases = ["experiment", "exp", "proposal", "ablation", "research"]
-description = "Upfront architecture plans, ML/RL experiment design, ablations, and eval methodology (Fable + Carbon panel advising Neon/Codex)"
+aliases = ["experiment", "exp", "proposal", "ablation", "research", "prd", "requirements"]
+description = "Upfront product/system requirements, architecture plans, ML/RL experiment design, ablations, and eval methodology (Fable + Carbon panel)"
 callers = []
 advisors = ["fable", "carbon", "codex"]
 fanout = 2
 tools = []
-paths = ["**/PLAN.md", "**/implementation_plan.md", "**/rl_learn/**"]
-keywords = ["experiment", "ablation", "curriculum", "hypothesis", "plan review", "实验设计", "方案评审", "对照实验"]
-focus = "Challenge problem framing, propose higher-leverage experimental controls or simpler mechanisms, and name concrete falsifiable checks before implementation begins."
+paths = ["**/PLAN.md", "**/implementation_plan.md", "**/rl_learn/**", "~/Vault/Meta-Obsidian/**", "~/Vault/Daytona/**", "**/*需求*.md", "**/*方案*.md"]
+keywords = ["experiment", "ablation", "curriculum", "hypothesis", "plan review", "tradeoff", "prd", "实验设计", "方案评审", "对照实验", "需求文档", "需求评审", "取舍"]
+focus = "Challenge problem framing, single-writer state ownership, propose higher-leverage experimental controls or simpler mechanisms, and name concrete falsifiable checks before implementation begins."
 
 [[routes]]
 name = "computer-use"
