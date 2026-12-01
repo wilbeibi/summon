@@ -1,18 +1,26 @@
 version = 1
 
 [defaults]
-advisors = ["fable", "codex", "gemini"]
+advisors = ["fable", "carbon", "codex"]
 timeout_seconds = 90
 
+[approval]
+# "propose" = agent summons emit a 0-token proposal for you to confirm/skip (-y bypasses).
+# "auto"    = execute consultations immediately without asking first.
+mode = "propose"
+
+[budget]
+max_calls_per_hour = 12
+
 [classifier]
-# "off" (default) or "jev" (uses TypeSafe Jev Choice when deterministic routes miss).
 mode = "off"
 model = "jev-latest"
 min_confidence = 0.55
 timeout_seconds = 2.0
 
 [stop_gate]
-enabled = true
+# Keep off during Phase-1 propose/confirm data collection; flip to true when ready.
+enabled = false
 min_edited_files = 2
 review_unverified_edits = true
 review_tail_failures = true
@@ -21,37 +29,68 @@ timeout_seconds = 75
 [advisors.codex]
 runner = "codex"
 model = "gpt-6.2-astra"
+effort = "high"
 skip_callers = ["codex"]
 skip_models = []
 timeout_seconds = 90
+max_calls_per_5h = 15
 
 [advisors.fable]
 runner = "claude"
 model = "fable"
+effort = "high"
 skip_callers = []
 skip_models = ["*fable*"]
 timeout_seconds = 90
+max_calls_per_5h = 6
 
 [advisors.opus]
 runner = "claude"
 model = "opus"
+effort = "high"
 skip_callers = ["claude"]
 skip_models = ["*opus*"]
 timeout_seconds = 90
+max_calls_per_5h = 10
+
+[advisors.carbon]
+runner = "agy"
+model = "gemini-4-carbon-high"
+effort = "high"
+# Empty skip_callers so Antigravity running Neon can consult Carbon!
+skip_callers = []
+skip_models = ["*carbon*"]
+timeout_seconds = 90
+max_calls_per_5h = 15
 
 [advisors.gemini]
 runner = "agy"
 model = "gemini-4-carbon-high"
-skip_callers = ["agy"]
-skip_models = ["*gemini*"]
+effort = "high"
+skip_callers = []
+skip_models = ["*carbon*"]
 timeout_seconds = 90
+max_calls_per_5h = 15
+
+[[routes]]
+name = "plan"
+aliases = ["experiment", "exp", "proposal", "ablation", "research"]
+description = "Upfront architecture plans, ML/RL experiment design, ablations, and eval methodology (Fable + Carbon panel advising Neon/Codex)"
+callers = []
+advisors = ["fable", "carbon", "codex"]
+fanout = 2
+tools = []
+paths = ["**/PLAN.md", "**/implementation_plan.md", "**/rl_learn/**"]
+keywords = ["experiment", "ablation", "curriculum", "hypothesis", "plan review", "实验设计", "方案评审", "对照实验"]
+focus = "Challenge problem framing, propose higher-leverage experimental controls or simpler mechanisms, and name concrete falsifiable checks before implementation begins."
 
 [[routes]]
 name = "computer-use"
 aliases = ["cua", "gui", "browser", "ui-automation"]
 description = "GUI desktop control, browser automation, Hammerspoon, AppleScript, screenshots, mouse/keyboard actions"
 callers = ["agy", "claude"]
-advisors = ["codex", "gemini"]
+advisors = ["codex", "carbon"]
+fanout = 1
 tools = ["*computer*", "*browser*", "*playwright*", "*playwriter*", "*screencapture*", "*peekaboo*"]
 paths = ["**/.hammerspoon/**", "**/browser*"]
 keywords = ["computer use", "computer-use", "hammerspoon", "osascript", "applescript", "cliclick", "agent-browser", "playwriter", "screenshot"]
@@ -62,7 +101,8 @@ name = "infra"
 aliases = ["systems", "arch", "architecture", "design"]
 description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
 callers = []
-advisors = ["fable", "codex", "gemini"]
+advisors = ["fable", "codex", "carbon"]
+fanout = 1
 tools = []
 paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
 keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "tailscale", "cloudflare", "concurrency", "race condition", "rollout", "架构", "系统设计", "状态机"]
@@ -73,7 +113,8 @@ name = "prose"
 aliases = ["writing", "docs", "copy", "text", "zh", "en"]
 description = "Prose writing, essays, blog posts, Obsidian notes, documentation clarity, wording, translation, and tone polish"
 callers = []
-advisors = ["gemini", "opus", "fable"]
+advisors = ["carbon", "opus", "fable"]
+fanout = 1
 tools = []
 paths = ["~/Vault/**", "**/*blog*/**", "**/README.md", "**/docs/**/*.md"]
 keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite", "润色", "行文", "措辞", "文章", "博客", "文风", "改写", "翻译"]

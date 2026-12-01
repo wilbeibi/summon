@@ -56,7 +56,24 @@ Every architectural choice in `advise` rests on explicit systems-design principl
 | Artifact | Writer | Lifecycle & Semantics |
 |---|---|---|
 | `claims/<hash>.claim` | `advise hook stop` via `O_CREAT \| O_EXCL` | Write-once fence per `(harness, session_id, turn_key)`. Presence means automatic `Stop` review has already claimed this turn. Safe to delete files older than 7 days via `advise gc` or `mtime` sweep. |
-| `events.jsonl` | `advise ask`, `advise hook stop`, `advise rate` (`O_APPEND`) | Append-only JSONL ledger of completed consultations (`kind="consult"`) and human ratings (`kind="rating"`). Readers scan sequentially; no row is mutated in place. |
+| `events.jsonl` | `advise ask`, `advise confirm`, `advise skip`, `advise hook stop`, `advise rate` (`O_APPEND`) | Append-only JSONL ledger of proposals (`kind="proposal"`), human confirmation decisions (`kind="decision"`), completed consultations (`kind="consult"`), and post-hoc ratings (`kind="rating"`). Readers scan sequentially; no row is mutated in place. |
+
+### Cold-Start Rollout: Propose -> Human Confirm -> Training Log
+
+Before enabling silent autonomous escalation, an operator needs labeled data showing *when* summoning an advisor is worth the latency and quota, and *which* advisor (or panel) fits each cognitive phase:
+
+1. With `[approval] mode = "propose"` in `config.toml`, an agent's voluntary `advise` call spends **zero tokens**: it resolves routing, checks rolling quota budgets, appends an immutable `kind="proposal"` row (`prop_...`) carrying turn features to `events.jsonl`, and prints one-line `advise confirm <prop_id>` / `advise skip <prop_id>` commands.
+2. The human confirms (`advise confirm <prop_id>`), redirects (`advise confirm <prop_id> --to carbon`), or rejects (`advise skip <prop_id>`). Confirming or skipping appends an immutable `kind="decision"` row (`approved` | `redirected` | `rejected`). Even if `skip` is omitted, an unconfirmed `proposal` row in a finished session is recognizable without cleanup locks.
+3. Passing `-y` / `--yes` bypasses the proposal step when the human explicitly requested the consultation in their prompt.
+
+### Cost and Quota Discipline
+
+Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-hour and 7-day rolling windows are finite:
+
+1. **Nested-advisor suppression**: `claude` subprocesses receive `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` so an advisor call never triggers inner `/advisor` calls.
+2. **Plan-focused light mode (`--plan <file>` / `--no-tools`)**: Reviewing a written plan (`--plan DESIGN.md`) sends only the plan document, user goal, and compact Git status with repo-crawling tools disabled by default (`--no-tools`), completing in a single forward pass (~3-5k input tokens per model) instead of multi-turn repo crawling.
+3. **Rolling window caps (`[budget]`)**: `events.jsonl` acts as the single source of truth for per-advisor (`max_calls_per_5h`) and global (`max_calls_per_hour`) rolling call caps. When the primary advisor hits its cap, routing automatically falls back to the next eligible advisor in the route (or stops with a clear budget message).
+4. **Targeted multi-advisor fan-out (`fanout = 2` / `--to fable,carbon`)**: Parallel consultation across multiple advisors (e.g., `fable` + `carbon` reviewing an experiment or architecture plan before `Neon` or `Codex` executes it) runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` vs `SPLIT` lattice) at zero extra LLM synthesis cost.
 
 ### Failure and Edge-Case Walk
 

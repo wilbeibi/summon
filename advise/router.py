@@ -1,4 +1,4 @@
-"""Task-domain routing and orthogonal advisor selection."""
+"""Task-domain routing, multi-advisor fan-out, and orthogonal/budget selection."""
 
 from __future__ import annotations
 
@@ -27,12 +27,13 @@ class RoutingError(ValueError):
 class RoutingContext:
     caller: str = "human"
     caller_model: str = ""
-    explicit_to: str | None = None
+    explicit_to: str | tuple[str, ...] | None = None
     explicit_topic: str | None = None
     tools_used: tuple[str, ...] = ()
     paths_touched: tuple[str, ...] = ()
     cwd: str = ""
     prompt_text: str = ""
+    exhausted_advisors: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -41,9 +42,12 @@ class RouteDecision:
     matched_by: str
     advisor_id: str
     advisor: AdvisorSpec
+    advisor_ids: tuple[str, ...]
+    advisors: tuple[AdvisorSpec, ...]
     focus: str
     candidates: tuple[str, ...]
     skipped: tuple[str, ...]
+    budget_skipped: tuple[str, ...] = ()
 
 
 HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
@@ -65,6 +69,19 @@ def _suggest(bad: str, choices: list[str]) -> str:
     if near:
         return f" Did you mean {', '.join(repr(x) for x in near)}?"
     return f" Available: {', '.join(choices)}." if choices else ""
+
+
+def parse_target_list(raw: str | tuple[str, ...] | list[str] | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    items = [raw] if isinstance(raw, str) else list(raw)
+    out: list[str] = []
+    for chunk in items:
+        for part in chunk.split(","):
+            clean = part.strip()
+            if clean and clean not in out:
+                out.append(clean)
+    return tuple(out)
 
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -100,7 +117,6 @@ def _path_matches(pattern: str, target: str) -> bool:
     rx = _glob_to_regex(pattern)
     if rx.match(norm):
         return True
-    # Match directory prefix when pattern ends with /** and target is that directory itself.
     if pattern.endswith("/**"):
         base_rx = _glob_to_regex(pattern[:-3])
         if base_rx.match(norm.rstrip("/")):
@@ -129,28 +145,54 @@ def _is_self_excluded(advisor: AdvisorSpec, caller: str, caller_model: str) -> b
     return False
 
 
-def _pick_orthogonal_advisor(
+def _pick_advisors(
     candidates: tuple[str, ...],
     config: Config,
     caller: str,
     caller_model: str,
-) -> tuple[str, tuple[str, ...]]:
-    skipped: list[str] = []
-    for adv_id in candidates:
-        spec = config.advisors[adv_id]
-        if not _is_self_excluded(spec, caller, caller_model):
-            return adv_id, tuple(skipped)
-        skipped.append(adv_id)
+    fanout: int = 1,
+    exhausted: frozenset[str] = frozenset(),
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Select up to `fanout` distinct (runner, model) advisors, skipping self and exhausted caps."""
+    selected: list[str] = []
+    seen_backends: set[tuple[str, str]] = set()
+    skipped_self: list[str] = []
+    skipped_budget: list[str] = []
 
-    for adv_id in config.default_advisors:
-        if adv_id in skipped:
+    pool = list(candidates) + [a for a in config.default_advisors if a not in candidates]
+    for adv_id in pool:
+        if len(selected) >= fanout:
+            break
+        spec = config.advisors[adv_id]
+        backend_key = (spec.runner, spec.model)
+        if backend_key in seen_backends:
             continue
-        spec = config.advisors[adv_id]
-        if not _is_self_excluded(spec, caller, caller_model):
-            return adv_id, tuple(skipped)
-        skipped.append(adv_id)
+        if _is_self_excluded(spec, caller, caller_model):
+            if adv_id not in skipped_self:
+                skipped_self.append(adv_id)
+            continue
+        if adv_id in exhausted or any(
+            ex in config.advisors and (config.advisors[ex].runner, config.advisors[ex].model) == backend_key
+            for ex in exhausted
+        ):
+            if adv_id not in skipped_budget:
+                skipped_budget.append(adv_id)
+            continue
+        selected.append(adv_id)
+        seen_backends.add(backend_key)
 
-    return candidates[0], tuple(skipped)
+    if not selected:
+        # If every orthogonal advisor hit its 5h cap, prefer a non-self advisor over failing routing;
+        # the caller/CLI budget guard decides whether to block or allow --force.
+        for adv_id in pool:
+            spec = config.advisors[adv_id]
+            if not _is_self_excluded(spec, caller, caller_model):
+                selected.append(adv_id)
+                break
+    if not selected:
+        selected.append(candidates[0])
+
+    return tuple(selected), tuple(skipped_self), tuple(skipped_budget)
 
 
 def _find_route_by_topic(topic: str, routes: tuple[RouteSpec, ...]) -> RouteSpec | None:
@@ -220,19 +262,51 @@ def _classify_with_jev(
     return None
 
 
+def _build_decision(
+    route_name: str,
+    matched_by: str,
+    selected_ids: tuple[str, ...],
+    config: Config,
+    focus: str,
+    candidates: tuple[str, ...],
+    skipped: tuple[str, ...] = (),
+    budget_skipped: tuple[str, ...] = (),
+) -> RouteDecision:
+    specs = tuple(config.advisors[a] for a in selected_ids)
+    return RouteDecision(
+        route_name=route_name,
+        matched_by=matched_by,
+        advisor_id=selected_ids[0],
+        advisor=specs[0],
+        advisor_ids=selected_ids,
+        advisors=specs,
+        focus=focus,
+        candidates=candidates,
+        skipped=skipped,
+        budget_skipped=budget_skipped,
+    )
+
+
 def resolve_route(
     config: Config,
     ctx: RoutingContext,
     http_post: HttpPostFn = _default_http_post,
 ) -> RouteDecision:
     caller = (ctx.caller or "human").strip().lower()
+    explicit_targets = parse_target_list(ctx.explicit_to)
 
-    if ctx.explicit_to:
-        target = ctx.explicit_to.strip()
-        if target not in config.advisors:
-            hint = _suggest(target, sorted(config.advisors))
-            raise RoutingError(f"unknown advisor {target!r}.{hint}")
-        spec = config.advisors[target]
+    if explicit_targets:
+        dedup_ids: list[str] = []
+        seen_backends: set[tuple[str, str]] = set()
+        for target in explicit_targets:
+            if target not in config.advisors:
+                hint = _suggest(target, sorted(config.advisors))
+                raise RoutingError(f"unknown advisor {target!r}.{hint}")
+            spec = config.advisors[target]
+            bkey = (spec.runner, spec.model)
+            if bkey not in seen_backends:
+                dedup_ids.append(target)
+                seen_backends.add(bkey)
         focus = ""
         if ctx.explicit_topic:
             matched_route = _find_route_by_topic(ctx.explicit_topic, config.routes)
@@ -241,14 +315,14 @@ def resolve_route(
                 hint = _suggest(ctx.explicit_topic.strip().lower(), all_topics)
                 raise RoutingError(f"unknown topic {ctx.explicit_topic!r}.{hint}")
             focus = matched_route.focus
-        return RouteDecision(
+        chosen = tuple(dedup_ids)
+        return _build_decision(
             route_name="explicit",
-            matched_by=f"--to:{target}",
-            advisor_id=target,
-            advisor=spec,
+            matched_by=f"--to:{','.join(chosen)}",
+            selected_ids=chosen,
+            config=config,
             focus=focus,
-            candidates=(target,),
-            skipped=(),
+            candidates=chosen,
         )
 
     if ctx.explicit_topic:
@@ -257,15 +331,19 @@ def resolve_route(
             all_topics = [r.name for r in config.routes]
             hint = _suggest(ctx.explicit_topic.strip().lower(), all_topics)
             raise RoutingError(f"unknown topic {ctx.explicit_topic!r}.{hint}")
-        adv_id, skipped = _pick_orthogonal_advisor(matched_route.advisors, config, caller, ctx.caller_model)
-        return RouteDecision(
+        chosen, skipped, b_skipped = _pick_advisors(
+            matched_route.advisors, config, caller, ctx.caller_model,
+            fanout=matched_route.fanout, exhausted=ctx.exhausted_advisors,
+        )
+        return _build_decision(
             route_name=matched_route.name,
             matched_by=f"topic:{ctx.explicit_topic.strip().lower()}",
-            advisor_id=adv_id,
-            advisor=config.advisors[adv_id],
+            selected_ids=chosen,
+            config=config,
             focus=matched_route.focus,
             candidates=matched_route.advisors,
             skipped=skipped,
+            budget_skipped=b_skipped,
         )
 
     all_paths = tuple([ctx.cwd] + list(ctx.paths_touched)) if ctx.cwd else ctx.paths_touched
@@ -296,39 +374,51 @@ def resolve_route(
                     break
 
         if matched_reason is not None:
-            adv_id, skipped = _pick_orthogonal_advisor(route.advisors, config, caller, ctx.caller_model)
-            return RouteDecision(
+            chosen, skipped, b_skipped = _pick_advisors(
+                route.advisors, config, caller, ctx.caller_model,
+                fanout=route.fanout, exhausted=ctx.exhausted_advisors,
+            )
+            return _build_decision(
                 route_name=route.name,
                 matched_by=matched_reason,
-                advisor_id=adv_id,
-                advisor=config.advisors[adv_id],
+                selected_ids=chosen,
+                config=config,
                 focus=route.focus,
                 candidates=route.advisors,
                 skipped=skipped,
+                budget_skipped=b_skipped,
             )
 
     if config.classifier.mode == "jev":
         jev_hit = _classify_with_jev(eligible_for_jev, config, ctx, http_post)
         if jev_hit is not None:
             route, matched_reason = jev_hit
-            adv_id, skipped = _pick_orthogonal_advisor(route.advisors, config, caller, ctx.caller_model)
-            return RouteDecision(
+            chosen, skipped, b_skipped = _pick_advisors(
+                route.advisors, config, caller, ctx.caller_model,
+                fanout=route.fanout, exhausted=ctx.exhausted_advisors,
+            )
+            return _build_decision(
                 route_name=route.name,
                 matched_by=matched_reason,
-                advisor_id=adv_id,
-                advisor=config.advisors[adv_id],
+                selected_ids=chosen,
+                config=config,
                 focus=route.focus,
                 candidates=route.advisors,
                 skipped=skipped,
+                budget_skipped=b_skipped,
             )
 
-    adv_id, skipped = _pick_orthogonal_advisor(config.default_advisors, config, caller, ctx.caller_model)
-    return RouteDecision(
+    chosen, skipped, b_skipped = _pick_advisors(
+        config.default_advisors, config, caller, ctx.caller_model,
+        fanout=1, exhausted=ctx.exhausted_advisors,
+    )
+    return _build_decision(
         route_name="default",
         matched_by="default",
-        advisor_id=adv_id,
-        advisor=config.advisors[adv_id],
+        selected_ids=chosen,
+        config=config,
         focus="",
         candidates=config.default_advisors,
         skipped=skipped,
+        budget_skipped=b_skipped,
     )

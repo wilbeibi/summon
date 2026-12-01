@@ -10,13 +10,21 @@ from typing import Any
 
 VALID_RUNNERS = frozenset({"codex", "claude", "agy"})
 VALID_CLASSIFIER_MODES = frozenset({"off", "jev"})
+VALID_APPROVAL_MODES = frozenset({"propose", "auto"})
+VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 DEFAULT_CONFIG_TOML = """\
 version = 1
 
 [defaults]
-advisors = ["fable", "codex", "gemini"]
+advisors = ["fable", "carbon", "codex"]
 timeout_seconds = 90
+
+[approval]
+mode = "propose"
+
+[budget]
+max_calls_per_hour = 12
 
 [classifier]
 mode = "off"
@@ -25,7 +33,7 @@ min_confidence = 0.55
 timeout_seconds = 2.0
 
 [stop_gate]
-enabled = true
+enabled = false
 min_edited_files = 2
 review_unverified_edits = true
 review_tail_failures = true
@@ -34,37 +42,67 @@ timeout_seconds = 75
 [advisors.codex]
 runner = "codex"
 model = "gpt-6.2-astra"
+effort = "high"
 skip_callers = ["codex"]
 skip_models = []
 timeout_seconds = 90
+max_calls_per_5h = 15
 
 [advisors.fable]
 runner = "claude"
 model = "fable"
+effort = "high"
 skip_callers = []
 skip_models = ["*fable*"]
 timeout_seconds = 90
+max_calls_per_5h = 6
 
 [advisors.opus]
 runner = "claude"
 model = "opus"
+effort = "high"
 skip_callers = ["claude"]
 skip_models = ["*opus*"]
 timeout_seconds = 90
+max_calls_per_5h = 10
+
+[advisors.carbon]
+runner = "agy"
+model = "gemini-4-carbon-high"
+effort = "high"
+skip_callers = []
+skip_models = ["*carbon*"]
+timeout_seconds = 90
+max_calls_per_5h = 15
 
 [advisors.gemini]
 runner = "agy"
 model = "gemini-4-carbon-high"
-skip_callers = ["agy"]
-skip_models = ["*gemini*"]
+effort = "high"
+skip_callers = []
+skip_models = ["*carbon*"]
 timeout_seconds = 90
+max_calls_per_5h = 15
+
+[[routes]]
+name = "plan"
+aliases = ["experiment", "exp", "proposal", "ablation", "research"]
+description = "Upfront architecture plans, ML/RL experiment design, ablations, and eval methodology (Fable + Carbon panel advising Neon/Codex)"
+callers = []
+advisors = ["fable", "carbon", "codex"]
+fanout = 2
+tools = []
+paths = ["**/PLAN.md", "**/implementation_plan.md", "**/rl_learn/**"]
+keywords = ["experiment", "ablation", "curriculum", "hypothesis", "plan review", "实验设计", "方案评审", "对照实验"]
+focus = "Challenge problem framing, propose higher-leverage experimental controls or simpler mechanisms, and name concrete falsifiable checks before implementation begins."
 
 [[routes]]
 name = "computer-use"
 aliases = ["cua", "gui", "browser", "ui-automation"]
 description = "GUI desktop control, browser automation, Hammerspoon, AppleScript, screenshots, mouse/keyboard actions"
 callers = ["agy", "claude"]
-advisors = ["codex", "gemini"]
+advisors = ["codex", "carbon"]
+fanout = 1
 tools = ["*computer*", "*browser*", "*playwright*", "*playwriter*", "*screencapture*", "*peekaboo*"]
 paths = ["**/.hammerspoon/**", "**/browser*"]
 keywords = ["computer use", "computer-use", "hammerspoon", "osascript", "applescript", "cliclick", "agent-browser", "playwriter", "screenshot"]
@@ -75,7 +113,8 @@ name = "infra"
 aliases = ["systems", "arch", "architecture", "design"]
 description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
 callers = []
-advisors = ["fable", "codex", "gemini"]
+advisors = ["fable", "codex", "carbon"]
+fanout = 1
 tools = []
 paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
 keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "tailscale", "cloudflare", "concurrency", "race condition", "rollout", "架构", "系统设计", "状态机"]
@@ -86,7 +125,8 @@ name = "prose"
 aliases = ["writing", "docs", "copy", "text", "zh", "en"]
 description = "Prose writing, essays, blog posts, Obsidian notes, documentation clarity, wording, translation, and tone polish"
 callers = []
-advisors = ["gemini", "opus", "fable"]
+advisors = ["carbon", "opus", "fable"]
+fanout = 1
 tools = []
 paths = ["~/Vault/**", "**/*blog*/**", "**/README.md", "**/docs/**/*.md"]
 keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite", "润色", "行文", "措辞", "文章", "博客", "文风", "改写", "翻译"]
@@ -103,15 +143,18 @@ class AdvisorSpec:
     advisor_id: str
     runner: str
     model: str
+    effort: str = "high"
     skip_callers: tuple[str, ...] = ()
     skip_models: tuple[str, ...] = ()
     timeout_seconds: int = 90
+    max_calls_per_5h: int = 15
 
 
 @dataclass(frozen=True)
 class RouteSpec:
     name: str
     advisors: tuple[str, ...]
+    fanout: int = 1
     aliases: tuple[str, ...] = ()
     description: str = ""
     callers: tuple[str, ...] = ()
@@ -119,6 +162,16 @@ class RouteSpec:
     paths: tuple[str, ...] = ()
     keywords: tuple[str, ...] = ()
     focus: str = ""
+
+
+@dataclass(frozen=True)
+class ApprovalConfig:
+    mode: str = "propose"
+
+
+@dataclass(frozen=True)
+class BudgetConfig:
+    max_calls_per_hour: int = 12
 
 
 @dataclass(frozen=True)
@@ -131,7 +184,7 @@ class ClassifierConfig:
 
 @dataclass(frozen=True)
 class StopGateConfig:
-    enabled: bool = True
+    enabled: bool = False
     min_edited_files: int = 2
     review_unverified_edits: bool = True
     review_tail_failures: bool = True
@@ -144,6 +197,8 @@ class Config:
     routes: tuple[RouteSpec, ...]
     default_advisors: tuple[str, ...]
     default_timeout_seconds: int = 90
+    approval: ApprovalConfig = field(default_factory=ApprovalConfig)
+    budget: BudgetConfig = field(default_factory=BudgetConfig)
     classifier: ClassifierConfig = field(default_factory=ClassifierConfig)
     stop_gate: StopGateConfig = field(default_factory=StopGateConfig)
     source_path: Path | None = None
@@ -179,6 +234,19 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
     if default_timeout <= 0:
         raise ConfigError("defaults.timeout_seconds must be positive.")
 
+    raw_app = data.get("approval") or {}
+    app_mode = str(raw_app.get("mode", "propose")).strip().lower()
+    if app_mode not in VALID_APPROVAL_MODES:
+        allowed = ", ".join(sorted(VALID_APPROVAL_MODES))
+        raise ConfigError(f"approval.mode={app_mode!r} is invalid. Expected one of: {allowed}.")
+    approval = ApprovalConfig(mode=app_mode)
+
+    raw_budget = data.get("budget") or {}
+    max_hourly = int(raw_budget.get("max_calls_per_hour", 12))
+    if max_hourly <= 0:
+        raise ConfigError("budget.max_calls_per_hour must be positive.")
+    budget = BudgetConfig(max_calls_per_hour=max_hourly)
+
     raw_advisors = data.get("advisors")
     if not isinstance(raw_advisors, dict) or not raw_advisors:
         raise ConfigError("[advisors] must define at least one advisor profile.")
@@ -194,16 +262,25 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
         model = str(spec.get("model", "")).strip()
         if not model:
             raise ConfigError(f"advisors.{adv_id}.model must be a non-empty string.")
+        effort = str(spec.get("effort", "high")).strip().lower()
+        if effort not in VALID_EFFORTS:
+            allowed = ", ".join(sorted(VALID_EFFORTS))
+            raise ConfigError(f"advisors.{adv_id}.effort={effort!r} is invalid. Expected one of: {allowed}.")
         timeout_s = int(spec.get("timeout_seconds", default_timeout))
         if timeout_s <= 0:
             raise ConfigError(f"advisors.{adv_id}.timeout_seconds must be positive.")
+        max_5h = int(spec.get("max_calls_per_5h", 15))
+        if max_5h <= 0:
+            raise ConfigError(f"advisors.{adv_id}.max_calls_per_5h must be positive.")
         advisors[adv_id] = AdvisorSpec(
             advisor_id=adv_id,
             runner=runner,
             model=model,
+            effort=effort,
             skip_callers=tuple(x.lower() for x in _str_tuple(spec.get("skip_callers"), f"advisors.{adv_id}.skip_callers")),
             skip_models=_str_tuple(spec.get("skip_models"), f"advisors.{adv_id}.skip_models"),
             timeout_seconds=timeout_s,
+            max_calls_per_5h=max_5h,
         )
 
     default_advisors = _str_tuple(defaults_tbl.get("advisors"), "defaults.advisors")
@@ -228,7 +305,7 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
 
     raw_stop = data.get("stop_gate") or {}
     stop_gate = StopGateConfig(
-        enabled=bool(raw_stop.get("enabled", True)),
+        enabled=bool(raw_stop.get("enabled", False)),
         min_edited_files=max(1, int(raw_stop.get("min_edited_files", 2))),
         review_unverified_edits=bool(raw_stop.get("review_unverified_edits", True)),
         review_tail_failures=bool(raw_stop.get("review_tail_failures", True)),
@@ -258,10 +335,12 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
             if adv_id not in advisors:
                 known = ", ".join(sorted(advisors))
                 raise ConfigError(f"routes[{name}].advisors references unknown advisor {adv_id!r}. Known: {known}.")
+        fanout = max(1, int(r.get("fanout", 1)))
         routes.append(
             RouteSpec(
                 name=name,
                 advisors=route_advisors,
+                fanout=fanout,
                 aliases=aliases,
                 description=str(r.get("description", "")).strip(),
                 callers=tuple(c.lower() for c in _str_tuple(r.get("callers"), f"routes[{name}].callers")),
@@ -277,6 +356,8 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
         routes=tuple(routes),
         default_advisors=default_advisors,
         default_timeout_seconds=default_timeout,
+        approval=approval,
+        budget=budget,
         classifier=classifier,
         stop_gate=stop_gate,
         source_path=source_path,

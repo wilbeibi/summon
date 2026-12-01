@@ -2,92 +2,47 @@
 
 Task-routed cross-model advisor for coding agents (`agy`, `claude`, `codex`), usable across Herdr (`hc`), Rex, SSH, and plain shells.
 
-Instead of locking every consultation to one vendor's vertical hierarchy, `advise` routes each consultation by **task domain** and **caller** using `~/.config/advise/config.toml` — for example:
+`advise` combines three ideas in ~700 lines of stdlib Python:
 
-- `agy` or `claude` doing **computer use / browser automation** -> consults **`codex`** (`gpt-6.2-astra`)
-- any agent doing **infrastructure / state-machine design** -> consults **`fable`** (falls back to `codex` if `fable` is the caller)
-- any agent doing **prose / documentation / Chinese or English polish** -> consults **`gemini`** (`gemini-4-carbon-high`, falls back to `opus` if `agy` is the caller)
-
-Every advisor runs over your existing local **subscription CLIs** (`codex exec`, `claude -p`, `agy -p`) under CLI-enforced read-only flags, grounded with structured session history (`catchup`) and turn-scoped Git state.
+1. **Task & cognitive-phase routing (`~/.config/advise/config.toml`)**:
+   - `plan` / `experiment` (`fanout = 2`): sends upfront plans or ML/RL experiment designs to **`fable` + `carbon` in parallel** while `Neon` or `Codex` handles execution and hill-climbing.
+   - `computer-use`: routes `agy` and `claude` GUI/browser problems to **`codex`** (`gpt-6.2-astra`).
+   - `infra`: routes systems/state-machine work to **`fable`** (falling back to `codex`).
+   - `prose`: routes writing and documentation polish to **`carbon`** (falling back to `opus`).
+2. **Propose -> Confirm training loop (`approval.mode = "propose"`)**:
+   - Agent summons spend **0 tokens** upfront: `advise` logs a `proposal` with turn features and prints `advise confirm <id>` / `advise skip <id>`. Your one-word confirmation (`y` / `only carbon` / `skip`) logs clean supervised training labels (`approved` / `redirected` / `rejected`) in `~/.local/state/advise/events.jsonl`.
+3. **Strict subscription & quota discipline**:
+   - Uses local subscription CLIs (`codex exec`, `claude -p` with `ANTHROPIC_API_KEY` stripped and nested `/advisor` disabled, `agy -p --sandbox`).
+   - `--plan <file>` defaults to single-pass `--no-tools` mode (~3-5k input tokens, zero multi-turn repo crawling).
+   - Rolling `1h` global and `5h` per-advisor call caps (`advise budget`) prevent runaway quota burn.
 
 ## Quickstart
 
 ```bash
 ln -sf ~/src/advise/bin/advise ~/.local/bin/advise
-mkdir -p ~/.config/advise
 cp ~/src/advise/config.example.toml ~/.config/advise/config.toml
 
 advise doctor
 advise routes
+advise budget
 ```
 
-Dry-run how a task routes without calling a model:
+## Single & Parallel Multi-Advisor Usage
 
 ```bash
-advise route --caller agy "Click the confirm dialog via Hammerspoon"
-advise route --caller codex --topic infra "Check crash recovery in daemon"
-advise route --caller claude --cwd ~/Vault "润色这段博客开头"
+# 1. Agent proposes a parallel Fable + Carbon plan review (0 tokens spent until confirmed)
+advise --topic plan --plan DESIGN.md "Check experiment controls and failure exits"
+
+# 2. Confirm as-is, narrow to one advisor to save quota, or skip
+advise confirm prop_20261201T173500Z_a1b2c3
+advise confirm prop_20261201T173500Z_a1b2c3 --to carbon
+advise skip prop_20261201T173500Z_a1b2c3 --reason "small local edit"
+
+# 3. Direct immediate parallel panel (-y skips proposal when you invoke it yourself)
+advise -y --to fable,carbon --plan DESIGN.md "Compare simpler alternatives"
 ```
-
-Consult an advisor:
-
-```bash
-advise --topic infra "Verify single-writer ownership before I split the state file"
-advise --topic computer-use "Retina screenshot coordinates are off by 2x"
-advise --topic prose "Cut throat-clearing without flattening voice"
-advise --deep --topic infra "Audit all callers of try_claim_turn across the repo"
-```
-
-## Optional `Stop`-Hook Completion Gate
-
-`advise hook stop` provides a single fail-open completion gate across all three harnesses. It skips read-only turns, subagents, recursive advisor calls, and turns already consulted, and blocks at most once per turn via an atomic `O_CREAT | O_EXCL` claim file.
-
-- **Claude Code (`~/.claude/settings.json`)**:
-  ```json
-  {
-    "hooks": {
-      "Stop": [
-        {
-          "hooks": [
-            {
-              "type": "command",
-              "command": "/Users/hongyis/.local/bin/advise hook stop --harness claude",
-              "timeout": 90
-            }
-          ]
-        }
-      ]
-    }
-  }
-  ```
-- **Codex (`~/.codex/hooks.json`, append at end of `Stop` array)**:
-  ```json
-  {
-    "hooks": [
-      {
-        "type": "command",
-        "command": "/Users/hongyis/.local/bin/advise hook stop --harness codex",
-        "timeout": 90
-      }
-    ]
-  }
-  ```
-- **Antigravity (`~/.gemini/config/hooks.json`)**:
-  ```json
-  {
-    "advise-stop-gate": {
-      "Stop": [
-        {
-          "type": "command",
-          "command": "/Users/hongyis/.local/bin/advise hook stop --harness agy",
-          "timeout": 90
-        }
-      ]
-    }
-  }
-  ```
 
 ## Architecture and Specification
 
-- [DESIGN.md](DESIGN.md) — Principles, invariants, boundary findings, and lifecycle model.
-- [SPEC.md](SPEC.md) — Config schema, routing rules, bundle layout, runner flags, and hook I/O matrix.
+- [DESIGN.md](DESIGN.md) — Principles, invariants, propose-confirm training loop, and cost controls.
+- [SPEC.md](SPEC.md) — Config schema, multi-advisor routing, panel synthesis lattice, and CLI contract.
