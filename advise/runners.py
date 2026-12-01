@@ -240,22 +240,27 @@ def run_headless_advisor(
     aid = advice_id or new_advice_id()
     t0 = time.monotonic()
     tmp_out: str | None = None
+    scratch_cwd: str | None = None
     if advisor.runner == "codex":
         fd, tmp_out = tempfile.mkstemp(prefix=f"{aid}_codex_", suffix=".txt")
         os.close(fd)
+    elif advisor.runner == "agy" and no_tools:
+        # Avoid indexing large workspaces (e.g. ~/Vault) when running single-pass --no-tools mode.
+        scratch_cwd = tempfile.mkdtemp(prefix=f"{aid}_agy_empty_")
 
+    exec_cwd = scratch_cwd or cwd
     try:
         argv, stdin_text, env = build_headless_command(
             advisor,
             contract,
             bundle,
-            cwd,
+            exec_cwd,
             timeout_s,
             codex_out_file=tmp_out,
             no_tools=no_tools,
         )
         stdout, stderr, code, timed_out = _run_bounded_process(
-            argv, cwd=cwd, env=env, timeout_s=timeout_s, stdin_text=stdin_text
+            argv, cwd=exec_cwd, env=env, timeout_s=timeout_s, stdin_text=stdin_text
         )
         elapsed_ms = int((time.monotonic() - t0) * 1000)
 
@@ -324,6 +329,8 @@ def run_headless_advisor(
                 os.unlink(tmp_out)
             except OSError:
                 pass
+        if scratch_cwd:
+            shutil.rmtree(scratch_cwd, ignore_errors=True)
 
 
 def synthesize_panel_output(

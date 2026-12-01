@@ -77,7 +77,7 @@ effort = "high"
 # Empty skip_callers so Antigravity sessions running Neon can summon Carbon!
 skip_callers = []
 skip_models = ["*carbon*"]
-timeout_seconds = 90
+timeout_seconds = 240
 max_calls_per_5h = 15
 
 # Alias kept for convenience (`--to gemini` resolves identically to carbon).
@@ -87,7 +87,7 @@ model = "gemini-4-carbon-high"
 effort = "high"
 skip_callers = []
 skip_models = ["*carbon*"]
-timeout_seconds = 90
+timeout_seconds = 240
 max_calls_per_5h = 15
 
 [[routes]]

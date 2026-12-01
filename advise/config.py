@@ -72,7 +72,7 @@ model = "gemini-4-carbon-high"
 effort = "high"
 skip_callers = []
 skip_models = ["*carbon*"]
-timeout_seconds = 90
+timeout_seconds = 240
 max_calls_per_5h = 15
 
 [advisors.gemini]
@@ -81,7 +81,7 @@ model = "gemini-4-carbon-high"
 effort = "high"
 skip_callers = []
 skip_models = ["*carbon*"]
-timeout_seconds = 90
+timeout_seconds = 240
 max_calls_per_5h = 15
 
 [[routes]]
