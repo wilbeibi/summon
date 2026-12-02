@@ -114,6 +114,8 @@ def detect_caller_from_env(cwd_override: str = "", claude_sessions_dir: Path | N
                 except (OSError, ValueError):
                     continue
 
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return CallerIdentity(caller="claude", session_id=os.environ.get("CLAUDE_CODE_SESSION_ID", ""), cwd=cwd)
     return CallerIdentity(caller="human", cwd=cwd)
 
 
@@ -329,7 +331,8 @@ def parse_transcript_jsonl_fallback(transcript_path: str) -> TurnFacts:
             continue
 
         # Claude / simple test JSONL format
-        msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
+        message = rec.get("message")
+        msg = message if isinstance(message, dict) else rec
         role = str(msg.get("role") or rtype)
         if role == "user" and not rec.get("isMeta"):
             content = msg.get("content")

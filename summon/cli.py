@@ -46,7 +46,7 @@ summon - task-routed cross-model advisor for coding agents
 
 Examples:
   # Propose consulting Fable + Carbon on an experiment/architecture plan (0 tokens until confirmed)
-  summon review --topic plan --plan PLAN.md "Check ablation controls before Neon runs training"
+  summon review --propose --topic plan --plan PLAN.md "Check ablation controls before Neon runs training"
 
   # Confirm, retarget, or skip a pending proposal (logs supervised training label)
   summon confirm prop_20261201T173000Z_a1b2c3
@@ -153,8 +153,9 @@ def _add_query_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--path", action="append", default=[], dest="paths", help="Record a file path touched in this turn (repeatable)")
 
 
-def _resolve_caller_and_facts(args: argparse.Namespace, include_ambient_session: bool = True) -> tuple[CallerIdentity, Any]:
-    detected = detect_caller_from_env(cwd_override=args.cwd)
+def _resolve_caller_and_facts(
+    args: argparse.Namespace, detected: CallerIdentity, include_ambient_session: bool = True,
+) -> tuple[CallerIdentity, Any]:
     explicit_caller = args.caller.strip().lower() if args.caller else ""
     caller = explicit_caller or detected.caller or "human"
     same_caller = include_ambient_session and ((not explicit_caller) or (explicit_caller == detected.caller))
@@ -192,7 +193,8 @@ def _cmd_route(rest: list[str], g: dict[str, Any], config: Config) -> int:
     ns = p.parse_args(rest)
     question = " ".join(ns.question).strip()
     use_ambient = bool(ns.session) or (not question and not ns.caller and not ns.plan)
-    identity, facts = _resolve_caller_and_facts(ns, include_ambient_session=use_ambient)
+    detected = detect_caller_from_env(cwd_override=ns.cwd)
+    identity, facts = _resolve_caller_and_facts(ns, detected, include_ambient_session=use_ambient)
     prompt_text = question if question else (facts.user_requests[-1] if facts.user_requests else "")
     bstat = compute_budget_status(config)
     rctx = RoutingContext(
@@ -513,7 +515,8 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
     # Plan reviews default to low-cost single-pass (--no-tools) unless --with-tools is explicitly requested.
     no_tools = bool(ns.no_tools or (plan_path_str and not ns.with_tools))
 
-    identity, facts = _resolve_caller_and_facts(ns)
+    detected = detect_caller_from_env(cwd_override=ns.cwd)
+    identity, facts = _resolve_caller_and_facts(ns, detected)
     latest_user = facts.user_requests[-1] if facts.user_requests else ""
     prompt_text = "\n".join(part for part in (question, ns.reconcile) if part).strip() or latest_user
 
@@ -561,7 +564,8 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
     _enforce_budget_or_raise(config, decision.advisor_ids, force=ns.force)
 
-    should_propose = ns.propose or (config.approval.mode == "propose" and not ns.yes)
+    human_terminal = detected.caller == identity.caller == "human" and sys.stdin.isatty()
+    should_propose = ns.propose or (config.approval.mode == "propose" and not (ns.yes or human_terminal))
     if should_propose:
         prop_id = new_proposal_id()
         prop_row = {

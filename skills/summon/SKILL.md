@@ -1,11 +1,13 @@
 ---
 name: summon
-description: Summon one or multiple cross-model advisors (Fable, Carbon, Codex, Opus) for upfront plan/experiment design, infrastructure invariants, computer-use debugging, or prose review. Emits a 0-token proposal first so the user can confirm, retarget, or skip.
+description: Consult Fable, Carbon, Codex, or Opus for plan, infrastructure, computer-use, or prose review. Run explicit user requests immediately. Ask for approval when suggesting a review.
 ---
 
 # summon — Task-Routed Cross-Model Advisor
 
 Treat the text after `/summon` (Claude Code or Antigravity) or `$summon` (Codex) as the review request. Pass any named reviewers via `--to`, review files via `--plan`, and the remaining request as the review question. Wait for all named reviewers and report any failure or timeout alongside the returned advice.
+
+When the user invokes this skill or explicitly asks you to consult an advisor, run `summon review -y ...` immediately. If the user asks only for a proposal, use `--propose`. When you initiate a consultation, including a follow-up, use `summon review --propose ...` and wait for the user's decision.
 
 `summon` pairs fast execution/hill-climbing (`Neon`, `Codex`) with orthogonal high-creativity or domain-specialist advisors (`Fable`, `Carbon`, `Codex`, `Opus`) configured in `~/.config/summon/config.toml`.
 
@@ -24,15 +26,15 @@ Choose a route based on the decision the user is making:
 
 ## Propose -> User Confirm -> Execute Workflow
 
-By default (`approval.mode = "propose"`), running `summon` spends **0 tokens** and prints a `prop_...` ID:
+An agent-initiated proposal spends **0 tokens** and prints a `prop_...` ID:
 
 ```bash
 # 1. Propose consulting the Fable + Carbon panel on a plan or Obsidian requirements note (0 tokens spent)
-summon review --topic plan --plan PLAN.md "Check ablation controls and edge cases"
-summon review --plan "$HOME/Vault/Meta-Obsidian/FreshRSS 与 Obsidian 剪藏阅读需求.md" "检查状态单写者归属与更简方案"
+summon review --propose --topic plan --plan PLAN.md "Check ablation controls and edge cases"
+summon review --propose --plan "$HOME/Vault/Meta-Obsidian/FreshRSS 与 Obsidian 剪藏阅读需求.md" "检查状态单写者归属与更简方案"
 
 # Or propose explicit parallel advisors
-summon review --to fable,carbon --plan DESIGN.md "Stress-test invariants"
+summon review --propose --to fable,carbon --plan DESIGN.md "Stress-test invariants"
 ```
 
 When `summon` outputs `APPROVAL REQUIRED`:
@@ -41,10 +43,9 @@ When `summon` outputs `APPROVAL REQUIRED`:
    - Approved as-is -> `summon confirm <prop_id>`
    - User picks a different advisor -> `summon confirm <prop_id> --to <advisor>`
    - User declines -> `summon skip <prop_id> --reason "<user reason>"` and proceed immediately.
-3. Pass `-y` (`summon review -y ...`) **only** when the user explicitly asked you to call the advisor in their message.
 
 ## Weighing and Reconciling Advice
 
 - When a multi-advisor panel returns `agreement: SPLIT`, compare the cited `path:line` evidence from each advisor rather than averaging opinions.
 - A passing self-written unit test does not refute an advisor's architectural finding.
-- If primary evidence (file contents or command output) contradicts an advisor claim, run **one** reconcile call (`summon review -y --to <advisor> --reconcile "foo.py:42 shows X, whereas advice assumed Y"`) to break the tie on evidence.
+- If file contents or command output contradict an advisor's claim, propose one follow-up with `--to <advisor> --reconcile "<evidence>"`.

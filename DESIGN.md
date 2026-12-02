@@ -82,7 +82,7 @@ Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-
 - **Executor already called `summon` voluntarily in this turn**: Before claiming, `summon hook stop` checks `events.jsonl` for an existing `kind="consult"` with `verdict` in `{PROCEED, ADJUST, RETHINK}` matching `(session_id, turn_key)` (or timestamp after turn start). If found, `Stop` does not nag a second time.
 - **Subagent turns**: Hooks carrying Claude's `agent_id` or mismatching `CODEX_THREAD_ID != session_id` exit `0` without claiming or consulting.
 - **Dirty Git worktree on read-only turn**: `Stop` checks `turn_edited_files` and `turn_failures` from the current turn's transcript entries, ignoring pre-existing `git diff` hunks when the current turn made no edits and had no tail errors.
-- **Empirical conflict between executor and advisor**: Following the proven reconcile rule, the executor skill instructs agents: if primary evidence (file contents, command output) contradicts a claim in `FINDINGS`, make **at most one** follow-up `summon --reconcile "<evidence>"` call stating both facts rather than silently ignoring or blindly obeying.
+- If file contents or command output contradict a finding, the agent may propose one follow-up using `summon review --propose --reconcile "<evidence>"`. The user decides whether to run it.
 
 ---
 

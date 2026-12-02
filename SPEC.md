@@ -157,7 +157,7 @@ focus = "Evaluate argument structure, sentence rhythm, concision, and concrete w
 
 ## 4. Propose-Confirm Training Loop
 
-When `approval.mode == "propose"` and `-y` / `--yes` is **not** set on `summon review`:
+With the default `approval.mode = "propose"`, a review runs immediately when a human invokes it from an interactive terminal. A routing override such as `--caller human` cannot authorize an agent call. The skill passes `-y` for an explicit user request and `--propose` for an agent suggestion. Other noninteractive calls require confirmation unless the caller supplies `-y`. An explicit `--propose` always requests confirmation.
 
 1. `summon` resolves the route and `selected_advisors`, snapshots turn features (`caller`, `caller_model`, `session_id`, `cwd`, `tools_used`, `turn_edited_files`, `prompt_excerpt`, `question`, `plan_path`, `no_tools`), appends `kind="proposal"` (`proposal_id="prop_<UTC>_<hex>"`) to `events.jsonl`, prints confirmation commands to stdout, and exits `0` with **zero model calls**.
 2. `summon confirm <proposal_id> [--to a,b] [--no-tools] [--timeout S]`:
