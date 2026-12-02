@@ -1,0 +1,31 @@
+summon/bundle.py
+  s_eb8c067c797e0a::t_77c9e69ce41771 117-118
+  s_eb8c067c797e0a::t_a99324ebeaa952 334-335
+summon/cli.py
+  s_eb8c067c797e0a::t_77c9e69ce41771 49,156-158,196-197,518-519,567-568
+tests/test_summon.py
+  s_eb8c067c797e0a::t_f84e269e01f9a0 282-293,295-298,300-322
+  s_eb8c067c797e0a::t_77c9e69ce41771 294,299
+skills/summon/SKILL.md
+  s_eb8c067c797e0a::t_15cf646ec9965e 3,10-11,29,33-34,37,51
+README.md
+  s_eb8c067c797e0a::t_15cf646ec9965e 39-40,53
+SPEC.md
+  s_eb8c067c797e0a::t_15cf646ec9965e 160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4a1903ef6d96b73b86b2497bee33357d2b6cf1c5",
+  "prompts": {},
+  "sessions": {
+    "s_eb8c067c797e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2385e-a81d-7c13-9ced-67367e08de2f",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Hongyi Shen <wilbeibi@gmail.com>"
+    }
+  }
+}
