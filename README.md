@@ -36,6 +36,8 @@ are absent.
 
 ## Use in an agent
 
+A direct `/summon` or `$summon` request authorizes the review. The skill asks for confirmation when the agent suggests a consultation. In an interactive shell, `summon review "…"` calls the advisor immediately. Use `--propose` to preview the choice. Reviews with piped or redirected input default to a proposal and accept `-y` to run immediately.
+
 Link this checkout's `skills/summon` directory into your agent's skill directory:
 
 | Agent | Link destination | Example |
@@ -48,7 +50,7 @@ Link this checkout's `skills/summon` directory into your agent's skill directory
 
 ```bash
 # 1. Obsidian requirements / design note -> automatically routes to `plan` (Fable + Carbon in parallel)
-summon review --plan "$HOME/Vault/Meta-Obsidian/FreshRSS 与 Obsidian 剪藏阅读需求.md" \
+summon review --propose --plan "$HOME/Vault/Meta-Obsidian/FreshRSS 与 Obsidian 剪藏阅读需求.md" \
   "检查问题定义、状态单写者归属与更简方案"
 
 # 2. Confirm as-is, narrow to one advisor to save quota, or skip
