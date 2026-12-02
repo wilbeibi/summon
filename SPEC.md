@@ -1,19 +1,19 @@
-# SPEC.md — `advise` v0.2 Specification
+# SPEC.md — `summon` v0.2 Specification
 
 ## 1. Overview and Environment Variables
 
-`advise` is a single-command Python 3.11+ CLI (stdlib only) with zero daemon processes.
+`summon` is a single-command Python 3.11+ CLI (stdlib only) with zero daemon processes.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ADVISE_CONFIG_DIR` | `~/.config/advise` | Directory holding `config.toml`. |
-| `ADVISE_STATE_DIR` | `~/.local/state/advise` | Directory holding `events.jsonl` and `claims/`. |
-| `ADVISE_DEPTH` | unset | Recursion fence. When non-empty (`!= "0"`), hooks exit `0` and `advise ask` exits `0` unless `--force`. |
+| `SUMMON_CONFIG_DIR` | `~/.config/summon` | Directory holding `config.toml`. |
+| `SUMMON_STATE_DIR` | `~/.local/state/summon` | Directory holding `events.jsonl` and `claims/`. |
+| `ADVISE_DEPTH` | unset | Recursion fence. When non-empty (`!= "0"`), hooks exit `0` and `summon review` exits `0` unless `--force`. |
 | `JEV_API_KEY` / `TYPESAFE_API_KEY` | unset | Used only when `[classifier] mode = "jev"` is enabled in `config.toml`. |
 
 ---
 
-## 2. Configuration Schema (`$ADVISE_CONFIG_DIR/config.toml`)
+## 2. Configuration Schema (`$SUMMON_CONFIG_DIR/config.toml`)
 
 ```toml
 version = 1
@@ -157,13 +157,13 @@ focus = "Evaluate argument structure, sentence rhythm, concision, and concrete w
 
 ## 4. Propose-Confirm Training Loop
 
-When `approval.mode == "propose"` and `-y` / `--yes` is **not** set on `advise [ask]`:
+When `approval.mode == "propose"` and `-y` / `--yes` is **not** set on `summon review`:
 
-1. `advise` resolves the route and `selected_advisors`, snapshots turn features (`caller`, `caller_model`, `session_id`, `cwd`, `tools_used`, `turn_edited_files`, `prompt_excerpt`, `question`, `plan_path`, `no_tools`), appends `kind="proposal"` (`proposal_id="prop_<UTC>_<hex>"`) to `events.jsonl`, prints confirmation commands to stdout, and exits `0` with **zero model calls**.
-2. `advise confirm <proposal_id> [--to a,b] [--no-tools] [--timeout S]`:
+1. `summon` resolves the route and `selected_advisors`, snapshots turn features (`caller`, `caller_model`, `session_id`, `cwd`, `tools_used`, `turn_edited_files`, `prompt_excerpt`, `question`, `plan_path`, `no_tools`), appends `kind="proposal"` (`proposal_id="prop_<UTC>_<hex>"`) to `events.jsonl`, prints confirmation commands to stdout, and exits `0` with **zero model calls**.
+2. `summon confirm <proposal_id> [--to a,b] [--no-tools] [--timeout S]`:
    - Looks up `<proposal_id>` in `events.jsonl`.
    - Appends `kind="decision"` with `decision = "redirected"` (if `--to` changed the advisor list) or `"approved"`, then runs the consultation immediately and appends `kind="consult"` row(s).
-3. `advise skip <proposal_id> [--reason <text>]`:
+3. `summon skip <proposal_id> [--reason <text>]`:
    - Appends `kind="decision"` with `decision = "rejected"` and exits `0`.
 
 ---
@@ -192,20 +192,20 @@ When `len(selected_advisors) > 1`:
 ## 6. CLI Surface
 
 ```text
-advise [ask] [options] [question]          Propose or run single/multi-advisor consultation
-advise confirm <proposal_id> [--to a,b]    Approve (or retarget) a pending proposal and run it
-advise skip <proposal_id> [--reason "..."] Reject a pending proposal and log negative label
-advise route [options] [question]          Dry-run task routing and budget checks
-advise routes [--json|--plain]             List configured task routes, fanout, and budgets
-advise budget [--json]                     Show rolling 1h / 5h advisor call usage vs caps
-advise hook stop [--harness <h>]           Run unified Stop-hook gate
-advise doctor [--json]                     Verify auth modes, binaries, and config
-advise log [--limit N] [--json]            Inspect proposals, decisions, consultations, ratings
-advise rate <advice_id> <useful|noise>     Record post-hoc quality rating
-advise gc [--days N]                       Remove stale Stop-hook claim files
+summon review [options] [question]          Propose or run single/multi-advisor consultation
+summon confirm <proposal_id> [--to a,b]    Approve (or retarget) a pending proposal and run it
+summon skip <proposal_id> [--reason "..."] Reject a pending proposal and log negative label
+summon route [options] [question]          Dry-run task routing and budget checks
+summon routes [--json|--plain]             List configured task routes, fanout, and budgets
+summon budget [--json]                     Show rolling 1h / 5h advisor call usage vs caps
+summon hook stop [--harness <h>]           Run unified Stop-hook gate
+summon doctor [--json]                     Verify auth modes, binaries, and config
+summon log [--limit N] [--json]            Inspect proposals, decisions, consultations, ratings
+summon rate <advice_id> <useful|noise>     Record post-hoc quality rating
+summon gc [--days N]                       Remove stale Stop-hook claim files
 ```
 
-Key flags on `ask`:
+Key flags on `review`:
 - `-y, --yes`: Execute immediately, bypassing `approval.mode = "propose"`.
 - `--propose`: Force proposal mode even if `approval.mode = "auto"`.
 - `--topic <name>`: Route by task domain (`plan`, `experiment`, `computer-use`, `infra`, `prose`).

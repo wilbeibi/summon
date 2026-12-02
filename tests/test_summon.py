@@ -1,4 +1,4 @@
-"""Contract and boundary tests for advise."""
+"""Contract and boundary tests for summon."""
 
 from __future__ import annotations
 
@@ -18,22 +18,22 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from advise.bundle import (  # noqa: E402
+from summon.bundle import (  # noqa: E402
     collect_git_summary,
     detect_caller_from_env,
     parse_catchup_markdown,
 )
-from advise.config import ConfigError, load_config, parse_config  # noqa: E402
-from advise.hook import handle_stop_hook, should_trigger_stop_review  # noqa: E402
-from advise.router import RoutingContext, RoutingError, resolve_route  # noqa: E402
-from advise.runners import (  # noqa: E402
+from summon.config import ConfigError, load_config, parse_config  # noqa: E402
+from summon.hook import handle_stop_hook, should_trigger_stop_review  # noqa: E402
+from summon.router import RoutingContext, RoutingError, resolve_route  # noqa: E402
+from summon.runners import (  # noqa: E402
     append_event,
     build_headless_command,
     compute_budget_status,
     run_headless_advisor,
 )
 
-BIN_ADVISE = str(ROOT / "bin" / "advise")
+BIN_SUMMON = str(ROOT / "bin" / "summon")
 
 
 class RoutingContractTests(unittest.TestCase):
@@ -332,13 +332,13 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
 
             env = dict(os.environ)
             env.pop("ADVISE_DEPTH", None)
-            env["ADVISE_STATE_DIR"] = str(state_path)
-            env["ADVISE_CONFIG_DIR"] = str(cfg_dir)
+            env["SUMMON_STATE_DIR"] = str(state_path)
+            env["SUMMON_CONFIG_DIR"] = str(cfg_dir)
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
 
             # 1. Default `approval.mode = "propose"` spends 0 tokens and invokes NO binaries.
             prop_run = subprocess.run(
-                [BIN_ADVISE, "--json", "--caller", "agy", "--model-hint", "gemini-4-neon-high", "--topic", "plan", "--plan", str(plan_file), "Check RL plan"],
+                [BIN_SUMMON, "--json", "review", "--caller", "agy", "--model-hint", "gemini-4-neon-high", "--topic", "plan", "--plan", str(plan_file), "Check RL plan"],
                 capture_output=True, text=True, env=env, check=True,
             )
             prop_data = json.loads(prop_run.stdout)
@@ -349,7 +349,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
 
             # 2. Confirming as-is runs BOTH fable and carbon IN PARALLEL (barrier-verified) and synthesizes SPLIT verdict.
             conf_run = subprocess.run(
-                [BIN_ADVISE, "--json", "confirm", prop_id],
+                [BIN_SUMMON, "--json", "confirm", prop_id],
                 capture_output=True, text=True, env=env, check=True,
             )
             conf_data = json.loads(conf_run.stdout)
@@ -358,7 +358,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             self.assertIn("PANEL VERDICT: RETHINK (agreement: SPLIT — fable=RETHINK, carbon=PROCEED)", conf_data["output"])
 
             # Duplicate confirm without --force is refused
-            dup = subprocess.run([BIN_ADVISE, "confirm", prop_id], capture_output=True, text=True, env=env)
+            dup = subprocess.run([BIN_SUMMON, "confirm", prop_id], capture_output=True, text=True, env=env)
             self.assertEqual(dup.returncode, 2)
 
             # 3. Create second proposal -> redirect to `--to carbon` -> logs `decision="redirected"`
@@ -370,20 +370,20 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             (fake_bin / "agy").chmod(0o755)
             prop2 = json.loads(
                 subprocess.check_output(
-                    [BIN_ADVISE, "--json", "--caller", "agy", "--model-hint", "gemini-4-neon-high", "--topic", "plan", "--plan", str(plan_file), "Second check"],
+                    [BIN_SUMMON, "--json", "review", "--caller", "agy", "--model-hint", "gemini-4-neon-high", "--topic", "plan", "--plan", str(plan_file), "Second check"],
                     text=True, env=env,
                 )
             )
-            subprocess.run([BIN_ADVISE, "confirm", prop2["proposal_id"], "--to", "carbon"], capture_output=True, text=True, env=env, check=True)
+            subprocess.run([BIN_SUMMON, "confirm", prop2["proposal_id"], "--to", "carbon"], capture_output=True, text=True, env=env, check=True)
 
-            # 4. Create third proposal -> `advise skip` -> logs `decision="rejected"`
+            # 4. Create third proposal -> `summon skip` -> logs `decision="rejected"`
             prop3 = json.loads(
                 subprocess.check_output(
-                    [BIN_ADVISE, "--json", "--topic", "infra", "Trivial rename"],
+                    [BIN_SUMMON, "--json", "review", "--topic", "infra", "Trivial rename"],
                     text=True, env=env,
                 )
             )
-            subprocess.run([BIN_ADVISE, "skip", prop3["proposal_id"], "--reason", "trivial"], capture_output=True, text=True, env=env, check=True)
+            subprocess.run([BIN_SUMMON, "skip", prop3["proposal_id"], "--reason", "trivial"], capture_output=True, text=True, env=env, check=True)
 
             events = [json.loads(line) for line in (state_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
             decisions = {e["proposal_id"]: e["decision"] for e in events if e["kind"] == "decision"}
@@ -419,9 +419,9 @@ Patch router.py and run tests
 
 ```text
 *** Begin Patch
-*** Update File: advise/router.py
+*** Update File: summon/router.py
 @@
-*** Add File: advise/new_helper.py
+*** Add File: summon/new_helper.py
 *** End Patch
 ```
 
@@ -434,7 +434,7 @@ AssertionError: boom
 """
         facts = parse_catchup_markdown(sample_md)
         self.assertEqual(facts.caller_model, "gpt-6.2-astra")
-        self.assertEqual(facts.turn_edited_files, ["advise/router.py", "advise/new_helper.py"])
+        self.assertEqual(facts.turn_edited_files, ["summon/router.py", "summon/new_helper.py"])
         self.assertNotIn("old_turn.py", facts.turn_edited_files)
         self.assertEqual(facts.tail_consecutive_failures, 1)
 
@@ -573,16 +573,16 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
     def test_cli_order_independence_recursion_guard_and_ambient_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ)
-            env["ADVISE_STATE_DIR"] = tmp
-            env["ADVISE_CONFIG_DIR"] = tmp
+            env["SUMMON_STATE_DIR"] = tmp
+            env["SUMMON_CONFIG_DIR"] = tmp
             env.pop("ADVISE_DEPTH", None)
 
             r1 = subprocess.run(
-                [BIN_ADVISE, "--json", "route", "--caller", "agy", "Use Hammerspoon to focus Safari"],
+                [BIN_SUMMON, "--json", "route", "--caller", "agy", "Use Hammerspoon to focus Safari"],
                 capture_output=True, text=True, env=env, check=True,
             )
             r2 = subprocess.run(
-                [BIN_ADVISE, "route", "--caller", "agy", "Use Hammerspoon to focus Safari", "--json"],
+                [BIN_SUMMON, "route", "--caller", "agy", "Use Hammerspoon to focus Safari", "--json"],
                 capture_output=True, text=True, env=env, check=True,
             )
             self.assertEqual(json.loads(r1.stdout), json.loads(r2.stdout))
@@ -592,7 +592,7 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
             fake_claude.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
             fake_claude.chmod(0o755)
             env_rec = {**env, "ADVISE_DEPTH": "1", "PATH": f"{tmp}:{env.get('PATH', '')}"}
-            rec = subprocess.run([BIN_ADVISE, "-y", "--topic", "infra", "Skip me"], capture_output=True, text=True, env=env_rec)
+            rec = subprocess.run([BIN_SUMMON, "-y", "--topic", "infra", "Skip me"], capture_output=True, text=True, env=env_rec)
             self.assertEqual(rec.returncode, 0)
             self.assertIn("ADVISE_DEPTH", rec.stderr)
 
@@ -609,7 +609,7 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
                 "ANTIGRAVITY_APP_DATA_DIR": str(fake_app_dir),
             }
             r_iso = subprocess.run(
-                [BIN_ADVISE, "--json", "route", "--caller", "claude", "设计一个跨进程单写者状态机和 launchd 守护机制"],
+                [BIN_SUMMON, "--json", "route", "--caller", "claude", "设计一个跨进程单写者状态机和 launchd 守护机制"],
                 capture_output=True, text=True, env=env_bleed, check=True,
             )
             self.assertEqual(json.loads(r_iso.stdout)["advisor"], "fable")

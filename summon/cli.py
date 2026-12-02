@@ -1,4 +1,4 @@
-"""Command-line interface for advise."""
+"""Command-line interface for summon."""
 
 from __future__ import annotations
 
@@ -39,38 +39,38 @@ from .runners import (
     run_deep_hc_advisor,
 )
 
-SUBCOMMANDS = ("ask", "confirm", "skip", "route", "routes", "budget", "hook", "doctor", "log", "rate", "gc")
+SUBCOMMANDS = ("review", "ask", "confirm", "skip", "route", "routes", "budget", "hook", "doctor", "log", "rate", "gc")
 
 TOP_HELP = """\
-advise - task-routed cross-model advisor for coding agents
+summon - task-routed cross-model advisor for coding agents
 
 Examples:
   # Propose consulting Fable + Carbon on an experiment/architecture plan (0 tokens until confirmed)
-  advise --topic plan --plan PLAN.md "Check ablation controls before Neon runs training"
+  summon review --topic plan --plan PLAN.md "Check ablation controls before Neon runs training"
 
   # Confirm, retarget, or skip a pending proposal (logs supervised training label)
-  advise confirm prop_20261201T173000Z_a1b2c3
-  advise confirm prop_20261201T173000Z_a1b2c3 --to carbon
-  advise skip prop_20261201T173000Z_a1b2c3 --reason "trivial config tweak"
+  summon confirm prop_20261201T173000Z_a1b2c3
+  summon confirm prop_20261201T173000Z_a1b2c3 --to carbon
+  summon skip prop_20261201T173000Z_a1b2c3 --reason "trivial config tweak"
 
   # Run immediately (-y bypasses propose gate) against multiple advisors in parallel
-  advise -y --to fable,carbon --plan DESIGN.md "Stress-test invariants and cost caps"
+  summon review -y --to fable,carbon --plan DESIGN.md "Stress-test invariants and cost caps"
 
 Subcommands:
-  ask       Propose or run single/multi-advisor consultation (default)
+  review    Propose or run single/multi-advisor consultation (default)
   confirm   Approve (or retarget with --to) a proposal and execute it
   skip      Reject a proposal and record negative training label
   route     Dry-run task routing and rolling budget checks
   routes    List configured task routes, fanout, and advisor caps
   budget    Inspect rolling 1h / 5h advisor call usage vs caps
-  hook      Run lifecycle hook integration (`advise hook stop`)
+  hook      Run lifecycle hook integration (`summon hook stop`)
   doctor    Verify subscription auth modes, CLI binaries, and config
   log       Show recent proposals, decisions, consultations, and ratings
-  rate      Record post-hoc quality rating (`advise rate <advice_id> useful|noise`)
-  gc        Remove stale Stop-hook claim files (`advise gc --days 7`)
+  rate      Record post-hoc quality rating (`summon rate <advice_id> useful|noise`)
+  gc        Remove stale Stop-hook claim files (`summon gc --days 7`)
 
 Global options:
-  -c, --config <path>   Path to config.toml (default: ~/.config/advise/config.toml)
+  -c, --config <path>   Path to config.toml (default: ~/.config/summon/config.toml)
       --json            Emit machine-readable JSON on stdout
       --plain           Emit plain tab/line output without decoration
   -q, --quiet           Suppress non-essential stderr messages
@@ -184,7 +184,7 @@ def _resolve_caller_and_facts(args: argparse.Namespace, include_ambient_session:
 
 
 def _cmd_route(rest: list[str], g: dict[str, Any], config: Config) -> int:
-    p = argparse.ArgumentParser(prog="advise route", add_help=False)
+    p = argparse.ArgumentParser(prog="summon route", add_help=False)
     _add_query_flags(p)
     if g["help"]:
         p.print_help()
@@ -245,8 +245,8 @@ def _cmd_route(rest: list[str], g: dict[str, Any], config: Config) -> int:
 def _cmd_routes(rest: list[str], g: dict[str, Any], config: Config) -> int:
     if g["help"] or rest:
         if rest and not g["help"]:
-            raise ConfigError(f"unexpected arguments for `advise routes`: {' '.join(rest)}")
-        print("Usage: advise routes [--json|--plain]\n\nList configured task routes, fanout, and advisor profiles.")
+            raise ConfigError(f"unexpected arguments for `summon routes`: {' '.join(rest)}")
+        print("Usage: summon routes [--json|--plain]\n\nList configured task routes, fanout, and advisor profiles.")
         return 0
     data = {
         "config_source": str(config.source_path) if config.source_path else "builtin-defaults",
@@ -304,7 +304,7 @@ def _cmd_routes(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
 def _cmd_budget(rest: list[str], g: dict[str, Any], config: Config) -> int:
     if g["help"] or rest:
-        print("Usage: advise budget [--json]\n\nShow rolling 1h and 5h advisor usage against configured caps.")
+        print("Usage: summon budget [--json]\n\nShow rolling 1h and 5h advisor usage against configured caps.")
         return 0
     bstat = compute_budget_status(config)
     payload = {
@@ -375,7 +375,7 @@ def _execute_consultation(
     adv_labels = ", ".join(f"{s.advisor_id}({s.runner}:{s.model})" for s in decision.advisors)
     mode_tag = "plan/no-tools" if no_tools else ("deep-hc" if deep else "repo-readonly")
     _eprint(
-        f"[advise] route={decision.route_name} ({decision.matched_by}) -> [{adv_labels}] mode={mode_tag}",
+        f"[summon] route={decision.route_name} ({decision.matched_by}) -> [{adv_labels}] mode={mode_tag}",
         quiet=g["quiet"],
     )
 
@@ -464,21 +464,21 @@ def _execute_consultation(
         return 1 if all_failed else 0
 
     if all_failed:
-        _eprint(f"advise error: {panel.formatted_output}. Run `advise doctor` to check CLI auth.", quiet=False)
+        _eprint(f"summon error: {panel.formatted_output}. Run `summon doctor` to check CLI auth.", quiet=False)
         return 1
 
     if not g["plain"]:
         ids = ",".join(r.advice_id for r in panel.results)
         _eprint(
-            f"[advise] ids={ids} verdict={panel.verdict} agreement={panel.agreement} ({panel.duration_ms} ms)",
+            f"[summon] ids={ids} verdict={panel.verdict} agreement={panel.agreement} ({panel.duration_ms} ms)",
             quiet=g["quiet"],
         )
     print(panel.formatted_output)
     return 0
 
 
-def _cmd_ask(rest: list[str], g: dict[str, Any], config: Config) -> int:
-    p = argparse.ArgumentParser(prog="advise ask", add_help=False)
+def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
+    p = argparse.ArgumentParser(prog="summon review", add_help=False)
     _add_query_flags(p)
     p.add_argument("-y", "--yes", action="store_true", help="Execute immediately without waiting for proposal confirmation")
     p.add_argument("--propose", action="store_true", help="Emit a 0-token confirmation proposal even if approval.mode='auto'")
@@ -496,7 +496,7 @@ def _cmd_ask(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
     depth = os.environ.get("ADVISE_DEPTH", "").strip()
     if depth and depth != "0" and not ns.force:
-        _eprint("advise: skipped recursive call because ADVISE_DEPTH is set (pass --force to override).", g["quiet"])
+        _eprint("summon: skipped recursive call because ADVISE_DEPTH is set (pass --force to override).", g["quiet"])
         return 0
 
     question = " ".join(ns.question).strip()
@@ -603,24 +603,24 @@ def _cmd_ask(rest: list[str], g: dict[str, Any], config: Config) -> int:
                         "matched_by": decision.matched_by,
                         "proposed_advisors": list(decision.advisor_ids),
                         "cost_mode": cost_mode,
-                        "confirm_cmd": f"advise confirm {prop_id}",
-                        "skip_cmd": f"advise skip {prop_id}",
+                        "confirm_cmd": f"summon confirm {prop_id}",
+                        "skip_cmd": f"summon skip {prop_id}",
                     },
                     ensure_ascii=False,
                     indent=2,
                 )
             )
         else:
-            print(f"[advise proposal {prop_id}] APPROVAL REQUIRED (0 tokens spent)")
+            print(f"[summon proposal {prop_id}] APPROVAL REQUIRED (0 tokens spent)")
             print(f"  route:    {decision.route_name} ({decision.matched_by})")
             print(f"  summon:   {targets_str}")
             print(f"  cost:     {cost_mode}" + (f", plan={plan_path_str}" if plan_path_str else ""))
             if question:
                 print(f"  reason:   {question[:180]}")
             print("Ask the user to confirm before running:")
-            print(f"  Approve as-is:    advise confirm {prop_id}")
-            print(f"  Change advisor:   advise confirm {prop_id} --to <advisor[,advisor2]>")
-            print(f"  Skip / decline:   advise skip {prop_id} --reason \"not needed\"")
+            print(f"  Approve as-is:    summon confirm {prop_id}")
+            print(f"  Change advisor:   summon confirm {prop_id} --to <advisor[,advisor2]>")
+            print(f"  Skip / decline:   summon skip {prop_id} --reason \"not needed\"")
         return 0
 
     trigger_kind = "reconcile" if ns.reconcile.strip() else "ask:direct"
@@ -642,8 +642,8 @@ def _cmd_ask(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
 
 def _cmd_confirm(rest: list[str], g: dict[str, Any], config: Config) -> int:
-    p = argparse.ArgumentParser(prog="advise confirm", add_help=False)
-    p.add_argument("proposal_id", help="Proposal ID from `advise` (e.g. prop_...)")
+    p = argparse.ArgumentParser(prog="summon confirm", add_help=False)
+    p.add_argument("proposal_id", help="Proposal ID from `summon` (e.g. prop_...)")
     p.add_argument("--to", action="append", default=[], help="Override target advisor(s), e.g. --to carbon or --to fable,carbon")
     p.add_argument("--no-tools", action="store_true", help="Force single-pass mode without repo tools")
     p.add_argument("--with-tools", action="store_true", help="Enable read-only repo tools")
@@ -656,7 +656,7 @@ def _cmd_confirm(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
     prop = find_proposal(ns.proposal_id)
     if prop is None:
-        raise ConfigError(f"proposal {ns.proposal_id!r} not found in events.jsonl. Run `advise log` to list recent proposals.")
+        raise ConfigError(f"proposal {ns.proposal_id!r} not found in events.jsonl. Run `summon log` to list recent proposals.")
     full_pid = str(prop["proposal_id"])
     existing = find_decision_for_proposal(full_pid)
     if existing is not None and not ns.force:
@@ -739,8 +739,8 @@ def _cmd_confirm(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
 
 def _cmd_skip(rest: list[str], g: dict[str, Any]) -> int:
-    p = argparse.ArgumentParser(prog="advise skip", add_help=False)
-    p.add_argument("proposal_id", help="Proposal ID from `advise` (e.g. prop_...)")
+    p = argparse.ArgumentParser(prog="summon skip", add_help=False)
+    p.add_argument("proposal_id", help="Proposal ID from `summon` (e.g. prop_...)")
     p.add_argument("--reason", default="", help="Optional reason why the consultation was skipped")
     if g["help"]:
         p.print_help()
@@ -771,7 +771,7 @@ def _cmd_skip(rest: list[str], g: dict[str, Any]) -> int:
 
 
 def _cmd_hook(rest: list[str], g: dict[str, Any], config: Config) -> int:
-    p = argparse.ArgumentParser(prog="advise hook", add_help=False)
+    p = argparse.ArgumentParser(prog="summon hook", add_help=False)
     p.add_argument("event", nargs="?", default="stop", choices=["stop"], help="Lifecycle event (`stop`)")
     p.add_argument("--harness", default="", choices=["", "agy", "claude", "codex"], help="Explicit harness name")
     if g["help"]:
@@ -783,7 +783,7 @@ def _cmd_hook(rest: list[str], g: dict[str, Any], config: Config) -> int:
         out, code = handle_stop_hook(stdin_raw, config, harness_override=ns.harness)
     except Exception as exc:
         if g["debug"]:
-            _eprint(f"[advise hook debug] fail-open on error: {exc}", quiet=False)
+            _eprint(f"[summon hook debug] fail-open on error: {exc}", quiet=False)
         return 0
     if out:
         print(out)
@@ -792,7 +792,7 @@ def _cmd_hook(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
 def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config) -> int:
     if g["help"]:
-        print("Usage: advise doctor [--json]\n\nVerify CLI binaries, subscription authentication, and config health.")
+        print("Usage: summon doctor [--json]\n\nVerify CLI binaries, subscription authentication, and config health.")
         return 0
     checks: list[dict[str, Any]] = []
     ok_all = True
@@ -866,7 +866,7 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
 
 def _cmd_log(rest: list[str], g: dict[str, Any]) -> int:
-    p = argparse.ArgumentParser(prog="advise log", add_help=False)
+    p = argparse.ArgumentParser(prog="summon log", add_help=False)
     p.add_argument("-n", "--limit", type=int, default=20, help="Number of recent events to show (default: 20)")
     if g["help"]:
         p.print_help()
@@ -899,8 +899,8 @@ def _cmd_log(rest: list[str], g: dict[str, Any]) -> int:
 
 
 def _cmd_rate(rest: list[str], g: dict[str, Any]) -> int:
-    p = argparse.ArgumentParser(prog="advise rate", add_help=False)
-    p.add_argument("advice_id", help="Consultation ID from `advise log` (e.g. adv_...)")
+    p = argparse.ArgumentParser(prog="summon rate", add_help=False)
+    p.add_argument("advice_id", help="Consultation ID from `summon log` (e.g. adv_...)")
     p.add_argument("label", choices=["useful", "noise"], help="Quality rating (`useful` or `noise`)")
     p.add_argument("--note", default="", help="Optional short note")
     if g["help"]:
@@ -924,7 +924,7 @@ def _cmd_rate(rest: list[str], g: dict[str, Any]) -> int:
 
 
 def _cmd_gc(rest: list[str], g: dict[str, Any]) -> int:
-    p = argparse.ArgumentParser(prog="advise gc", add_help=False)
+    p = argparse.ArgumentParser(prog="summon gc", add_help=False)
     p.add_argument("--days", type=float, default=7.0, help="Delete claim files older than N days (default: 7)")
     if g["help"]:
         p.print_help()
@@ -953,11 +953,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         g, rest = _extract_global_flags(raw_argv)
     except ConfigError as exc:
-        print(f"advise config error: {exc}", file=sys.stderr)
+        print(f"summon config error: {exc}", file=sys.stderr)
         return 2
 
     if g["version"]:
-        print(f"advise {__version__}")
+        print(f"summon {__version__}")
         return 0
 
     if not rest and g["help"]:
@@ -966,15 +966,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if not rest and sys.stdin.isatty():
         print(
-            "Usage: advise [--topic <route>] [--to <advisor[,advisor2]>] [--plan <file>] \"<question>\"\n"
-            "Example: advise --topic plan --plan PLAN.md \"Check ablation design before running\"\n"
-            "Run `advise --help` or `advise routes` for details."
+            "Usage: summon review [--topic <route>] [--to <advisor[,advisor2]>] [--plan <file>] \"<question>\"\n"
+            "Example: summon review --topic plan --plan PLAN.md \"Check ablation design before running\"\n"
+            "Run `summon --help` or `summon routes` for details."
         )
         return 0
 
-    sub = "ask"
+    sub = "review"
     if rest and not rest[0].startswith("-"):
         first = rest[0]
+        if first == "run":
+            print("summon: execution is not implemented. Use `summon review` for read-only consultation.", file=sys.stderr)
+            return 2
         if first in SUBCOMMANDS:
             sub = first
             rest = rest[1:]
@@ -982,8 +985,8 @@ def main(argv: list[str] | None = None) -> int:
             near = difflib.get_close_matches(first, list(SUBCOMMANDS), n=1, cutoff=0.75)
             if near and len(rest) == 1:
                 print(
-                    f"advise: unknown subcommand {first!r}. Did you mean `advise {near[0]}`? "
-                    f"To ask a single-word question, run `advise ask {first!r}`.",
+                    f"summon: unknown subcommand {first!r}. Did you mean `summon {near[0]}`? "
+                    f"To ask a single-word question, run `summon review {first!r}`.",
                     file=sys.stderr,
                 )
                 return 2
@@ -1010,9 +1013,9 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_rate(rest, g)
         if sub == "gc":
             return _cmd_gc(rest, g)
-        return _cmd_ask(rest, g, config)
+        return _cmd_review(rest, g, config)
     except (ConfigError, RoutingError) as exc:
-        print(f"advise: {exc}", file=sys.stderr)
+        print(f"summon: {exc}", file=sys.stderr)
         return 2
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2

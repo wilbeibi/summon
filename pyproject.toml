@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "advise"
+name = "summon"
 version = "0.1.0"
 description = "Task-routed cross-model advisor for coding agents (agy, claude, codex)"
 readme = "README.md"
@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-advise = "advise.cli:main"
+summon = "summon.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["advise*"]
+include = ["summon*"]

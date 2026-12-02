@@ -1,4 +1,4 @@
-# DESIGN.md — Task-Routed Cross-Model Advisor (`advise`)
+# DESIGN.md — Task-Routed Cross-Model Advisor (`summon`)
 
 ## 1. Goal and Problem
 
@@ -8,24 +8,24 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
 2. **Repository-grounded verification**: Anthropic's server-side advisor has zero tools and sees only files the executor chose to read. Unread callers, config files, and runbooks remain invisible to both models.
 3. **Harness-enforced completion review**: Purely voluntary `advisor()` calls fail under confident tunnel vision and premature turn completion.
 
-`advise` provides a multiplexer-agnostic CLI and `Stop`-hook gate that routes consultations by task domain across local subscription CLIs (`codex`, `claude`, `agy`), grounds advice with read-only repository access, and enforces single-turn completion checks without background daemons or pay-as-you-go API proxies.
+`summon` provides a multiplexer-agnostic CLI and `Stop`-hook gate that routes consultations by task domain across local subscription CLIs (`codex`, `claude`, `agy`), grounds advice with read-only repository access, and enforces single-turn completion checks without background daemons or pay-as-you-go API proxies.
 
 ---
 
 ## 2. Design Principles
 
-Every architectural choice in `advise` rests on explicit systems-design principles:
+Every architectural choice in `summon` rests on explicit systems-design principles:
 
 - **Right layer (`right layer`)**:
   - *Execution*: Delegate advisor turns to installed subscription CLIs (`codex exec`, `claude -p`, `agy -p`) under their native read-only flags instead of re-implementing multi-provider tool loops over API keys. On this host, frontier models run on flat-rate subscriptions (`ChatGPT`, `Claude Pro/Max`, `Antigravity`), whereas proxy API keys bill per token.
   - *Context*: Assemble context from structured session transcripts (`catchup` / `transcript_path`) and Git state rather than terminal viewport scraping (`hc read` / Rex panes) or executor self-summaries.
-  - *Multiplexers*: Keep `advise` as a plain CLI usable identically in Herdr, Rex, SSH, or bare shells; use `hc run --bg` only as an optional interactive deep-investigation backend (`--deep`).
+  - *Multiplexers*: Keep `summon` as a plain CLI usable identically in Herdr, Rex, SSH, or bare shells; use `hc run --bg` only as an optional interactive deep-investigation backend (`--deep`).
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
   - Code implements routing evaluation, context bundling, sandboxed process execution, hook protocol translation, and atomic deduplication.
-  - Task domains (`computer-use`, `infra`, `prose`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$ADVISE_CONFIG_DIR/config.toml` (default `~/.config/advise/config.toml`). Adding or retargeting a domain requires zero code edits.
+  - Task domains (`computer-use`, `infra`, `prose`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`). Adding or retargeting a domain requires zero code edits.
 - **Single writer (`single writer`)**:
   - Only the executor mutates the workspace. Every advisor invocation runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`edit_file`/`run_command` denied).
-  - Audit records append to `$ADVISE_STATE_DIR/events.jsonl`; turn deduplication uses immutable `O_CREAT | O_EXCL` claim files rather than read-modify-write counters.
+  - Audit records append to `$SUMMON_STATE_DIR/events.jsonl`; turn deduplication uses immutable `O_CREAT | O_EXCL` claim files rather than read-modify-write counters.
 - **One name, one job (`one name, one job`)**:
   - Separate **turn-scoped edits** (files mutated in the current turn's tool ledger) from **pre-existing working-tree dirt** (`git status` / `git diff` against `HEAD`). Dirty repositories like `~/.config` must not trigger `Stop` reviews on read-only turns, and turns that already committed their edits must still be recognized as mutating turns.
   - Separate **route filters** (`callers`: who is asking) from **route signals** (`--topic`, `tools`, `paths`, `keywords`: what the task is about).
@@ -40,10 +40,10 @@ Every architectural choice in `advise` rests on explicit systems-design principl
 
 ## 3. Non-Negotiable Invariants
 
-1. **Subscription-only auth by default**: `advise` never routes frontier consultations through pay-as-you-go API keys unless explicitly configured. `claude` subprocesses always strip `ANTHROPIC_API_KEY` from their inherited environment (preventing `.zshenv` API-key fallback) and never pass `--bare`. `advise doctor` verifies live auth modes across all configured runners.
+1. **Subscription-only auth by default**: `summon` never routes frontier consultations through pay-as-you-go API keys unless explicitly configured. `claude` subprocesses always strip `ANTHROPIC_API_KEY` from their inherited environment (preventing `.zshenv` API-key fallback) and never pass `--bare`. `summon doctor` verifies live auth modes across all configured runners.
 2. **Enforced read-only advisors**: Advisor subprocesses enforce read-only execution via CLI flags/settings, never by prompt instruction alone.
-3. **Zero recursion**: Every advisor subprocess receives `ADVISE_DEPTH=1` (and `--label role=advisor` for `hc run --bg`). Both `advise ask` (unless `--force`) and `advise hook stop` exit `0` immediately when `ADVISE_DEPTH` is non-empty or the hosting `hc` terminal carries `role=advisor`.
-4. **Bounded, fail-open hooks**: `advise hook stop` blocks at most **once** per `(session_id, turn_key)`. Any configuration error, missing binary, classifier error, subprocess failure, or deadline expiry kills the advisor process group (`SIGKILL` after grace) and allows the turn to stop normally (`exit 0`).
+3. **Zero recursion**: Every advisor subprocess receives `ADVISE_DEPTH=1` (and `--label role=advisor` for `hc run --bg`). Both `summon review` (unless `--force`) and `summon hook stop` exit `0` immediately when `ADVISE_DEPTH` is non-empty or the hosting `hc` terminal carries `role=advisor`.
+4. **Bounded, fail-open hooks**: `summon hook stop` blocks at most **once** per `(session_id, turn_key)`. Any configuration error, missing binary, classifier error, subprocess failure, or deadline expiry kills the advisor process group (`SIGKILL` after grace) and allows the turn to stop normally (`exit 0`).
 5. **No orphan subprocesses**: Every advisor CLI runs in a dedicated POSIX session/process group (`start_new_session=True`). Timeout or parent interruption terminates the whole process group, never leaving background `claude`/`codex`/`agy` processes burning quota.
 6. **Self-advising avoidance**: Routing walks the matched route's ordered `advisors` list and skips entries whose `skip_callers` or `skip_models` match the current caller, selecting the first orthogonal advisor (unless the user explicitly passed `--to <advisor>`).
 
@@ -51,19 +51,19 @@ Every architectural choice in `advise` rests on explicit systems-design principl
 
 ## 4. Lifecycle and State Model
 
-`advise` has no daemon and no mutable status table. It writes only two filesystem shapes under `$ADVISE_STATE_DIR` (default `~/.local/state/advise`):
+`summon` has no daemon and no mutable status table. It writes only two filesystem shapes under `$SUMMON_STATE_DIR` (default `~/.local/state/summon`):
 
 | Artifact | Writer | Lifecycle & Semantics |
 |---|---|---|
-| `claims/<hash>.claim` | `advise hook stop` via `O_CREAT \| O_EXCL` | Write-once fence per `(harness, session_id, turn_key)`. Presence means automatic `Stop` review has already claimed this turn. Safe to delete files older than 7 days via `advise gc` or `mtime` sweep. |
-| `events.jsonl` | `advise ask`, `advise confirm`, `advise skip`, `advise hook stop`, `advise rate` (`O_APPEND`) | Append-only JSONL ledger of proposals (`kind="proposal"`), human confirmation decisions (`kind="decision"`), completed consultations (`kind="consult"`), and post-hoc ratings (`kind="rating"`). Readers scan sequentially; no row is mutated in place. |
+| `claims/<hash>.claim` | `summon hook stop` via `O_CREAT \| O_EXCL` | Write-once fence per `(harness, session_id, turn_key)`. Presence means automatic `Stop` review has already claimed this turn. Safe to delete files older than 7 days via `summon gc` or `mtime` sweep. |
+| `events.jsonl` | `summon review`, `summon confirm`, `summon skip`, `summon hook stop`, `summon rate` (`O_APPEND`) | Append-only JSONL ledger of proposals (`kind="proposal"`), human confirmation decisions (`kind="decision"`), completed consultations (`kind="consult"`), and post-hoc ratings (`kind="rating"`). Readers scan sequentially; no row is mutated in place. |
 
 ### Cold-Start Rollout: Propose -> Human Confirm -> Training Log
 
 Before enabling silent autonomous escalation, an operator needs labeled data showing *when* summoning an advisor is worth the latency and quota, and *which* advisor (or panel) fits each cognitive phase:
 
-1. With `[approval] mode = "propose"` in `config.toml`, an agent's voluntary `advise` call spends **zero tokens**: it resolves routing, checks rolling quota budgets, appends an immutable `kind="proposal"` row (`prop_...`) carrying turn features to `events.jsonl`, and prints one-line `advise confirm <prop_id>` / `advise skip <prop_id>` commands.
-2. The human confirms (`advise confirm <prop_id>`), redirects (`advise confirm <prop_id> --to carbon`), or rejects (`advise skip <prop_id>`). Confirming or skipping appends an immutable `kind="decision"` row (`approved` | `redirected` | `rejected`). Even if `skip` is omitted, an unconfirmed `proposal` row in a finished session is recognizable without cleanup locks.
+1. With `[approval] mode = "propose"` in `config.toml`, an agent's voluntary `summon` call spends **zero tokens**: it resolves routing, checks rolling quota budgets, appends an immutable `kind="proposal"` row (`prop_...`) carrying turn features to `events.jsonl`, and prints one-line `summon confirm <prop_id>` / `summon skip <prop_id>` commands.
+2. The human confirms (`summon confirm <prop_id>`), redirects (`summon confirm <prop_id> --to carbon`), or rejects (`summon skip <prop_id>`). Confirming or skipping appends an immutable `kind="decision"` row (`approved` | `redirected` | `rejected`). Even if `skip` is omitted, an unconfirmed `proposal` row in a finished session is recognizable without cleanup locks.
 3. Passing `-y` / `--yes` bypasses the proposal step when the human explicitly requested the consultation in their prompt.
 
 ### Cost and Quota Discipline
@@ -78,11 +78,11 @@ Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-
 ### Failure and Edge-Case Walk
 
 - **Concurrent `Stop` or duplicate hook registration**: Only one process wins `O_CREAT | O_EXCL` on `claims/<hash>.claim`; the loser exits `0` (allow stop) immediately.
-- **Advisor exceeds deadline**: `advise` kills the advisor's process group, appends a `timeout` record to `events.jsonl`, and exits `0` (allow stop). Because the claim file already exists, the stalled turn is not retried automatically; the human keeps control.
-- **Executor already called `advise` voluntarily in this turn**: Before claiming, `advise hook stop` checks `events.jsonl` for an existing `kind="consult"` with `verdict` in `{PROCEED, ADJUST, RETHINK}` matching `(session_id, turn_key)` (or timestamp after turn start). If found, `Stop` does not nag a second time.
+- **Advisor exceeds deadline**: `summon` kills the advisor's process group, appends a `timeout` record to `events.jsonl`, and exits `0` (allow stop). Because the claim file already exists, the stalled turn is not retried automatically; the human keeps control.
+- **Executor already called `summon` voluntarily in this turn**: Before claiming, `summon hook stop` checks `events.jsonl` for an existing `kind="consult"` with `verdict` in `{PROCEED, ADJUST, RETHINK}` matching `(session_id, turn_key)` (or timestamp after turn start). If found, `Stop` does not nag a second time.
 - **Subagent turns**: Hooks carrying Claude's `agent_id` or mismatching `CODEX_THREAD_ID != session_id` exit `0` without claiming or consulting.
 - **Dirty Git worktree on read-only turn**: `Stop` checks `turn_edited_files` and `turn_failures` from the current turn's transcript entries, ignoring pre-existing `git diff` hunks when the current turn made no edits and had no tail errors.
-- **Empirical conflict between executor and advisor**: Following the proven reconcile rule, the executor skill instructs agents: if primary evidence (file contents, command output) contradicts a claim in `FINDINGS`, make **at most one** follow-up `advise --reconcile "<evidence>"` call stating both facts rather than silently ignoring or blindly obeying.
+- **Empirical conflict between executor and advisor**: Following the proven reconcile rule, the executor skill instructs agents: if primary evidence (file contents, command output) contradicts a claim in `FINDINGS`, make **at most one** follow-up `summon --reconcile "<evidence>"` call stating both facts rather than silently ignoring or blindly obeying.
 
 ---
 
@@ -101,13 +101,13 @@ Direct empirical checks on `mac-mini` (2026-11-30) shaped three CLI contracts in
    - Non-interactive `zsh` shells source `~/.zshenv` -> `~/.config/env.conf`, which sets `ANTHROPIC_API_KEY` and silently flips `claude` from subscription OAuth to pay-as-you-go API billing. `--bare` also disables OAuth/keychain.
    - Working read-only invocation: `env -u ANTHROPIC_API_KEY claude -p --model <model> --tools "Read,Grep,Glob" --strict-mcp-config --no-session-persistence --disable-slash-commands --setting-sources "" --system-prompt "<sys>" "<prompt>"`.
 4. **Caller auto-detection without `--dir` ambiguity**:
-   - Multiple terminals routinely share `cwd` (e.g., `~/.config`). `advise` resolves caller identity deterministically via `ANTIGRAVITY_CONVERSATION_ID` (`agy`), `CODEX_THREAD_ID` (`codex`), and ancestor-PID lookup in `~/.claude/sessions/<pid>.json` (`claude`).
+   - Multiple terminals routinely share `cwd` (e.g., `~/.config`). `summon` resolves caller identity deterministically via `ANTIGRAVITY_CONVERSATION_ID` (`agy`), `CODEX_THREAD_ID` (`codex`), and ancestor-PID lookup in `~/.claude/sessions/<pid>.json` (`claude`).
 
 ---
 
 ## 6. Deferred Items (Post-v1)
 
-- **Jev as an escalation gate**: Deferred until `events.jsonl` + `advise rate <id> useful|noise` collects >=100 labeled consultations. Jev is supported in v1 strictly as an **opt-in route `Choice` classifier** (`classifier.mode = "jev"`) run once *after* consultation is already triggered and deterministic route matchers missed.
+- **Jev as an escalation gate**: Deferred until `events.jsonl` + `summon rate <id> useful|noise` collects >=100 labeled consultations. Jev is supported in v1 strictly as an **opt-in route `Choice` classifier** (`classifier.mode = "jev"`) run once *after* consultation is already triggered and deterministic route matchers missed.
 - **Mid-turn `PostToolUse` / `PostToolUseFailure` nudges**: Deferred until two weeks of `events.jsonl` show voluntary pull + `Stop` gate missing mid-turn thrashing.
-- **Parallel multi-advisor jury**: Deferred; users can run `advise --to X` and `advise --to Y` explicitly when desired.
-- **Dedicated Rex / Herdr UI chrome**: Deferred; `advise` works natively as a CLI inside any Rex or Herdr terminal, and `--deep` reuses `hc run --bg` directly.
+- **Parallel multi-advisor jury**: Deferred; users can run `summon review --to X` and `summon review --to Y` explicitly when desired.
+- **Dedicated Rex / Herdr UI chrome**: Deferred; `summon` works natively as a CLI inside any Rex or Herdr terminal, and `--deep` reuses `hc run --bg` directly.

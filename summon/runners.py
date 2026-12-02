@@ -438,7 +438,7 @@ def run_deep_hc_advisor(
     work_dir = Path(tempfile.mkdtemp(prefix=f"{aid}_"))
     bundle_file = work_dir / "bundle.md"
     bundle_file.write_text(f"{contract}\n\n{bundle}\n", encoding="utf-8")
-    term_name = f"advise-{aid[-6:]}"
+    term_name = f"summon-{aid[-6:]}"
 
     task_prompt = (
         f"Read {bundle_file} and follow its review instructions strictly. "

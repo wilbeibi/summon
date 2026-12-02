@@ -1,4 +1,4 @@
-"""Configuration schema and loading for advise."""
+"""Configuration schema and loading for summon."""
 
 from __future__ import annotations
 
@@ -204,14 +204,24 @@ class Config:
     source_path: Path | None = None
 
 
+def _data_dir(kind: str, parent: Path, marker: str) -> Path:
+    for prefix in ("SUMMON", "ADVISE"):
+        raw = os.environ.get(f"{prefix}_{kind}_DIR", "").strip()
+        if raw:
+            return Path(raw).expanduser()
+    current = parent / "summon"
+    legacy = parent / "advise"
+    if not (current / marker).exists() and (legacy / marker).exists():
+        return legacy
+    return current
+
+
 def config_dir() -> Path:
-    raw = os.environ.get("ADVISE_CONFIG_DIR", "").strip()
-    return Path(raw).expanduser() if raw else Path.home() / ".config" / "advise"
+    return _data_dir("CONFIG", Path.home() / ".config", "config.toml")
 
 
 def state_dir() -> Path:
-    raw = os.environ.get("ADVISE_STATE_DIR", "").strip()
-    return Path(raw).expanduser() if raw else Path.home() / ".local" / "state" / "advise"
+    return _data_dir("STATE", Path.home() / ".local" / "state", "events.jsonl")
 
 
 def _str_tuple(val: Any, field_name: str) -> tuple[str, ...]:
