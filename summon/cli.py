@@ -23,6 +23,7 @@ from .bundle import (
     collect_git_summary,
     collect_turn_facts,
     detect_caller_from_env,
+    parent_is_interactive_shell,
 )
 from .config import Config, ConfigError, config_dir, load_config, state_dir
 from .hook import handle_stop_hook
@@ -151,6 +152,19 @@ def _add_query_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cwd", default="", help="Workspace directory to inspect (default: current directory)")
     p.add_argument("--tool", action="append", default=[], dest="tools", help="Record a tool name used in this turn (repeatable)")
     p.add_argument("--path", action="append", default=[], dest="paths", help="Record a file path touched in this turn (repeatable)")
+
+
+def _why_not_typed_by_a_person(detected: CallerIdentity, identity: CallerIdentity) -> str:
+    """Return "" when a person typed this command at a shell prompt, otherwise the missing evidence."""
+    if detected.caller != "human":
+        return f"called from {detected.caller}"
+    if identity.caller != "human":
+        return f"--caller {identity.caller}"
+    if not sys.stdin.isatty():
+        return "stdin is not a terminal"
+    if not parent_is_interactive_shell():
+        return "not started from an interactive shell prompt; if you typed this yourself, rerun with -y"
+    return ""
 
 
 def _resolve_caller_and_facts(
@@ -564,9 +578,10 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
 
     _enforce_budget_or_raise(config, decision.advisor_ids, force=ns.force)
 
-    human_terminal = detected.caller == identity.caller == "human" and sys.stdin.isatty()
-    should_propose = ns.propose or (config.approval.mode == "propose" and not (ns.yes or human_terminal))
-    if should_propose:
+    held = "" if ns.yes else _why_not_typed_by_a_person(detected, identity)
+    should_propose = ns.propose or (config.approval.mode == "propose" and bool(held))
+    prop_id = ""
+    if should_propose or config.approval.mode == "propose":
         prop_id = new_proposal_id()
         prop_row = {
             "kind": "proposal",
@@ -592,6 +607,7 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
             "deep": bool(ns.deep),
         }
         append_event(prop_row)
+    if should_propose:
         cost_mode = "single-pass (--no-tools)" if no_tools else "read-only repo tools"
         targets_str = ", ".join(
             f"{s.advisor_id} ({s.runner}:{s.model}, {bstat.calls_5h.get(s.advisor_id, 0)}/{s.max_calls_per_5h} used in 5h)"
@@ -621,11 +637,28 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
             print(f"  cost:     {cost_mode}" + (f", plan={plan_path_str}" if plan_path_str else ""))
             if question:
                 print(f"  reason:   {question[:180]}")
+            if held and not ns.propose:
+                print(f"  held:     {held}")
             print("Ask the user to confirm before running:")
             print(f"  Approve as-is:    summon confirm {prop_id}")
             print(f"  Change advisor:   summon confirm {prop_id} --to <advisor[,advisor2]>")
             print(f"  Skip / decline:   summon skip {prop_id} --reason \"not needed\"")
         return 0
+
+    if prop_id:
+        # -y or a person at a shell prompt is the approval; record it so direct runs keep their training label.
+        append_event(
+            {
+                "kind": "decision",
+                "proposal_id": prop_id,
+                "at": _utc_now(),
+                "decision": "approved",
+                "implicit": True,
+                "proposed_advisors": list(decision.advisor_ids),
+                "final_advisors": list(decision.advisor_ids),
+                "route": decision.route_name,
+            }
+        )
 
     trigger_kind = "reconcile" if ns.reconcile.strip() else "ask:direct"
     return _execute_consultation(
@@ -642,6 +675,7 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
         keep_session=ns.keep_session,
         timeout_override=ns.timeout,
         trigger_kind=trigger_kind,
+        proposal_id=prop_id,
     )
 
 
