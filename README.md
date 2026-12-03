@@ -135,7 +135,7 @@ summon skip <prop_id> [--reason "..."]   Reject a proposal and record the decisi
 summon route [flags] [question]          Dry-run task routing and self-exclusion
 summon routes [--json|--plain]           List configured routes, fanout, and advisor caps
 summon budget [--json]                   Show rolling 1h global and 5h per-advisor usage
-summon doctor [--json]                   Verify config, CLI binaries, and subscription auth
+summon doctor [--json]                   Verify config, CLI binaries, and subscription auth; report commits behind upstream
 summon log [-n N] [--gates] [--json]     Inspect recent proposals, decisions, reviews, runs, and ratings (--gates adds Stop-hook gate rows)
 summon rate <advice_id> useful|noise     Record post-hoc rating for a completed review
 summon hook stop [--harness <h>]         Run opt-in Stop-hook gate (read-only, fail-open)

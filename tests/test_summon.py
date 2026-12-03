@@ -818,6 +818,7 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
                 "PATH": f"{fake_bin}:/usr/bin:/bin",
                 "SUMMON_CONFIG_DIR": str(tmp_path / "empty_cfg"),
                 "SUMMON_STATE_DIR": str(tmp_path / "state"),
+                "SUMMON_NO_UPDATE_CHECK": "1",
             }
 
             ok_run = subprocess.run(

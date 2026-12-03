@@ -9,6 +9,7 @@
 | `SUMMON_CONFIG_DIR` | `~/.config/summon` | Directory holding `config.toml`. |
 | `SUMMON_STATE_DIR` | `~/.local/state/summon` | Directory holding `events.jsonl` and `claims/`. |
 | `ADVISE_DEPTH` | unset | Recursion fence. When non-empty (`!= "0"`), hooks exit `0` and `summon review` exits `0` unless `--force`. |
+| `SUMMON_NO_UPDATE_CHECK` | unset | When set, `summon doctor` skips `git fetch` and the commits-behind-upstream report. |
 | `JEV_API_KEY` / `TYPESAFE_API_KEY` | unset | Used only when `[classifier] mode = "jev"` is enabled in `config.toml`. |
 
 ---
@@ -190,7 +191,7 @@ summon route [options] [question]          Dry-run task routing and budget check
 summon routes [--json|--plain]             List configured task routes, fanout, and budgets
 summon budget [--json]                     Show rolling 1h / 5h advisor call usage vs caps
 summon hook stop [--harness <h>]           Run unified Stop-hook gate (read-only, budget-enforced)
-summon doctor [--json]                     Verify auth modes, binaries, and config
+summon doctor [--json]                     Verify auth modes, binaries, and config; report commits behind upstream
 summon log [--limit N] [--gates] [--json]  Inspect proposals, decisions, consultations, runs, and ratings (--gates adds Stop-hook gate rows)
 summon rate <advice_id> <useful|noise>     Record post-hoc quality rating
 summon gc [--days N]                       Remove stale Stop-hook claim files
