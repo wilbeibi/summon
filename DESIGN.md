@@ -94,7 +94,7 @@ Direct empirical checks against the three CLIs shaped the contracts in `SPEC.md`
 1. **`agy` headless flags**:
    - `-p` takes the prompt as its immediate argument (`-p "<prompt>"` must come after flags or as `-p=...`).
    - `--mode plan` triggers interactive `implementation_plan.md` approval and stalls headless consultation; `--mode plan` combined with `--disable-slash-commands` emits a no-effect warning.
-   - Working read-only invocation: `agy --sandbox --disable-slash-commands --settings '{"permissions":{"deny":["write_file","edit_file","run_command"]}}' --model <model> --print-timeout <N>s -p "<prompt>"`.
+   - Working read-only invocation: `agy --sandbox --disable-slash-commands --settings '{"permissions":{"deny":["command(*)","write_file(/)"]}}' --model <model> --print-timeout <N>s -p "<prompt>"`. Rules are `<category>(<path prefix>)` matched against the resolved path (`/tmp` is `/private/tmp`); bare tool names such as `write_file` or `run_command` match nothing, and a user `toolPermission = "always-proceed"` then lets every write and command through (verified on agy 1.5.23).
 2. **`codex exec` and hooks**:
    - `codex exec` loads `~/.codex/hooks.json` (`SessionStart`, `UserPromptSubmit`, `Stop`). `ADVISE_DEPTH=1` in the child environment is therefore mandatory to prevent recursive `Stop` hook execution.
    - Working read-only invocation: `codex exec -s read-only --ephemeral --skip-git-repo-check -C <cwd> -m <model> -o <outfile> -` with prompt on stdin.

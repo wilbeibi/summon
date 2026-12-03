@@ -254,8 +254,8 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
             self.assertEqual(p_idx, len(a_argv) - 2)
             settings_idx = a_argv.index("--settings")
             denied = json.loads(a_argv[settings_idx + 1])["permissions"]["deny"]
-            self.assertIn("write_file", denied)
-            self.assertIn("read_file", denied, "no_tools=True on agy must deny read_file for single-pass plan mode")
+            # Rule syntax verified against agy 1.5.23: bare names ("write_file", "run_command") match nothing.
+            self.assertEqual(set(denied), {"command(*)", "write_file(/)", "read_file(/)"})
         finally:
             if old_key is None:
                 os.environ.pop("ANTHROPIC_API_KEY", None)

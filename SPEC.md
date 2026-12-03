@@ -165,7 +165,7 @@ When a call gets a proposal:
 - `codex` subprocesses pass `-c model_reasoning_effort="<advisor.effort>"`.
 - `agy` subprocesses pass `--effort <advisor.effort>`.
 - **`--plan <file>`**: Reads `<file>` (capped at 24,000 chars) into `<plan_document>`, omits multi-turn session tool-call chatter to save input quota, and defaults to **`--no-tools`** (single-pass critique, zero repo-crawling turns) unless `--with-tools` is explicitly passed.
-- **`--no-tools`**: Disables read-only repo tools (`claude --tools ""`, `agy` denying `read_file`/`grep_search`/`find_by_name`/`list_dir`, `codex` prompt-only check) for fast, predictable single-turn cost.
+- **`--no-tools`**: Disables read-only repo tools (`claude --tools ""`, `agy` denying `read_file(/)`, `codex` prompt-only check) for fast, predictable single-turn cost.
 
 ### 5.2 Parallel Panel Synthesis
 When `len(selected_advisors) > 1`:
