@@ -191,7 +191,7 @@ summon routes [--json|--plain]             List configured task routes, fanout, 
 summon budget [--json]                     Show rolling 1h / 5h advisor call usage vs caps
 summon hook stop [--harness <h>]           Run unified Stop-hook gate (read-only, budget-enforced)
 summon doctor [--json]                     Verify auth modes, binaries, and config
-summon log [--limit N] [--json]            Inspect proposals, decisions, consultations, runs, and ratings
+summon log [--limit N] [--gates] [--json]  Inspect proposals, decisions, consultations, runs, and ratings (--gates adds Stop-hook gate rows)
 summon rate <advice_id> <useful|noise>     Record post-hoc quality rating
 summon gc [--days N]                       Remove stale Stop-hook claim files
 ```

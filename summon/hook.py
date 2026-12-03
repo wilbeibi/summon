@@ -46,9 +46,6 @@ def handle_stop_hook(
     identity = detect_caller_from_hook(payload, harness_override=harness_override)
     adapter = get_adapter(identity.caller)
 
-    if not config.stop_gate.enabled:
-        return adapter.format_hook_allow(), 0
-
     depth = os.environ.get("ADVISE_DEPTH", "").strip()
     if depth and depth != "0":
         return adapter.format_hook_allow(), 0
@@ -69,11 +66,35 @@ def handle_stop_hook(
         catchup_bin=catchup_bin,
     )
     triggered, trigger_reason = should_trigger_stop_review(facts, config.stop_gate)
+
+    def record_gate(outcome: str, advice_id: str = "") -> None:
+        ledger.record_gate(
+            caller=identity.caller,
+            caller_model=facts.caller_model or identity.caller_model,
+            session_id=identity.session_id,
+            turn_key=identity.turn_key,
+            cwd=identity.cwd,
+            triggered=triggered,
+            reason=trigger_reason,
+            outcome=outcome,
+            tools_used=facts.tools_used,
+            edited_files=len(facts.turn_edited_files),
+            ran_verification=facts.turn_ran_verification,
+            tail_failures=facts.tail_consecutive_failures,
+            advice_id=advice_id,
+        )
+
+    if not config.stop_gate.enabled:
+        record_gate("disabled")
+        return adapter.format_hook_allow(), 0
+
     if not triggered:
+        record_gate("not_triggered")
         return adapter.format_hook_allow(), 0
 
     bstat = ledger.budget_status(config)
     if bstat.over_1h:
+        record_gate("over_budget")
         return adapter.format_hook_allow(), 0
 
     prompt_text = facts.user_requests[-1] if facts.user_requests else str(payload.get("lastUserInput") or "")
@@ -88,9 +109,11 @@ def handle_stop_hook(
     )
     decision = resolve_route(config, rctx)
     if decision.advisor_id in bstat.exhausted_advisors:
+        record_gate("advisor_exhausted")
         return adapter.format_hook_allow(), 0
 
     if ledger.try_claim_turn(identity.caller, identity.session_id, identity.turn_key) is None:
+        record_gate("claim_lost")
         return adapter.format_hook_allow(), 0
 
     # Stop hooks always run a single advisor to keep turn-end latency bounded.
@@ -119,9 +142,11 @@ def handle_stop_hook(
     try:
         panel = execute_consultation(config, ledger, req)
     except ConfigError:
+        record_gate("config_error")
         return adapter.format_hook_allow(), 0
 
     result = panel.results[0]
+    record_gate("consulted", advice_id=result.advice_id)
     if result.status != "ok" or result.verdict in (None, "PROCEED"):
         return adapter.format_hook_allow(), 0
     return adapter.format_hook_block(decision.advisor_id, decision.route_name, result.raw_output), 0

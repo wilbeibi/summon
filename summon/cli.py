@@ -885,11 +885,15 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
 def _cmd_log(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
     p = argparse.ArgumentParser(prog="summon log", add_help=False)
     p.add_argument("-n", "--limit", type=int, default=20, help="Number of recent events to show (default: 20)")
+    p.add_argument("--gates", action="store_true", help="Include per-turn Stop-hook gate rows (hidden by default)")
     if g["help"]:
         p.print_help()
         return 0
     ns = p.parse_args(rest)
-    rows = ledger.read_events(limit=ns.limit)
+    rows = ledger.read_events(limit=0)
+    if not ns.gates:
+        rows = [r for r in rows if r.get("kind") != "gate"]
+    rows = rows[-ns.limit:] if ns.limit > 0 else rows
     if g["json"]:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
@@ -906,6 +910,9 @@ def _cmd_log(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
             print(f"{r.get('at','')}  decision {r.get('proposal_id','')}  {r.get('decision','?')} -> [{fin}]")
         elif kind == "rating":
             print(f"{r.get('at','')}  rating   {r.get('advice_id','')}  label={r.get('label','')}")
+        elif kind == "gate":
+            adv = f"  {r['advice_id']}" if r.get("advice_id") else ""
+            print(f"{r.get('at','')}  gate     {r.get('caller','?')} {r.get('outcome','?')} ({r.get('reason','')}){adv}")
         else:
             err = f" err={r['error_message'][:60]}" if r.get("error_message") else ""
             act = r.get("action") or "review"

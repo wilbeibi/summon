@@ -223,6 +223,45 @@ class Ledger:
         self.append(row)
         return row
 
+    def record_gate(
+        self,
+        *,
+        caller: str,
+        caller_model: str,
+        session_id: str,
+        turn_key: str,
+        cwd: str,
+        triggered: bool,
+        reason: str,
+        outcome: str,
+        tools_used: list[str],
+        edited_files: int,
+        ran_verification: bool,
+        tail_failures: int,
+        advice_id: str = "",
+    ) -> dict[str, Any]:
+        """One row per Stop-hook turn evaluation, including turns that were not reviewed."""
+        row: dict[str, Any] = {
+            "kind": "gate",
+            "at": utc_now(),
+            "caller": caller,
+            "caller_model": caller_model,
+            "session_id": session_id,
+            "turn_key": turn_key,
+            "cwd": cwd,
+            "triggered": triggered,
+            "reason": reason,
+            "outcome": outcome,
+            "tools_used": list(tools_used[:15]),
+            "edited_files": edited_files,
+            "ran_verification": ran_verification,
+            "tail_failures": tail_failures,
+        }
+        if advice_id:
+            row["advice_id"] = advice_id
+        self.append(row)
+        return row
+
     def record_rating(self, advice_id: str, label: str, note: str = "") -> Path:
         return self.append(
             {
@@ -258,10 +297,10 @@ class Ledger:
     def already_consulted_turn(self, session_id: str, turn_key: str) -> bool:
         if not session_id or not turn_key:
             return False
-        for row in reversed(self.read_events(limit=100)):
+        consults = [row for row in self.read_events(limit=0) if row.get("kind") == "consult"]
+        for row in reversed(consults[-100:]):
             if (
-                row.get("kind") == "consult"
-                and row.get("session_id") == session_id
+                row.get("session_id") == session_id
                 and row.get("turn_key") == turn_key
                 and row.get("status") == "ok"
             ):
