@@ -19,7 +19,7 @@
 version = 1
 
 [defaults]
-advisors = ["fable", "carbon", "codex"]
+advisors = ["opus", "codex", "gemini"]
 timeout_seconds = 90
 
 [approval]
@@ -43,24 +43,6 @@ review_unverified_edits = true
 review_tail_failures = true
 timeout_seconds = 75
 
-[advisors.codex]
-runner = "codex"
-model = "gpt-6.2-astra"
-effort = "high"
-skip_callers = ["codex"]
-skip_models = []
-timeout_seconds = 90
-max_calls_per_5h = 15
-
-[advisors.fable]
-runner = "claude"
-model = "fable"
-effort = "high"
-skip_callers = []
-skip_models = ["*fable*"]
-timeout_seconds = 90
-max_calls_per_5h = 6
-
 [advisors.opus]
 runner = "claude"
 model = "opus"
@@ -70,48 +52,46 @@ skip_models = ["*opus*"]
 timeout_seconds = 90
 max_calls_per_5h = 10
 
-[advisors.carbon]
-runner = "agy"
-model = "gemini-4-carbon-high"
+[advisors.codex]
+runner = "codex"
+model = "gpt-5.4"
 effort = "high"
-# Empty skip_callers so Antigravity sessions running Neon can summon Carbon!
-skip_callers = []
-skip_models = ["*carbon*"]
-timeout_seconds = 240
+skip_callers = ["codex"]
+skip_models = []
+timeout_seconds = 90
 max_calls_per_5h = 15
 
-# Alias kept for convenience (`--to gemini` resolves identically to carbon).
 [advisors.gemini]
 runner = "agy"
-model = "gemini-4-carbon-high"
+model = "gemini-2.5-pro"
 effort = "high"
-skip_callers = []
-skip_models = ["*carbon*"]
-timeout_seconds = 240
+skip_callers = ["agy"]
+skip_models = ["*gemini-2.5-pro*"]
+timeout_seconds = 180
 max_calls_per_5h = 15
 
 [[routes]]
 name = "plan"
-aliases = ["experiment", "exp", "proposal", "ablation", "research"]
-description = "Upfront architecture plans, ML/RL experiment design, ablations, and eval methodology (Carbon + Fable panel advising Neon/Codex)"
+aliases = ["experiment", "exp", "proposal", "ablation", "research", "prd", "requirements", "rfc"]
+description = "Upfront architecture plans, RFCs/PRDs, experiment design, ablations, and eval methodology (parallel panel)"
 callers = []
-advisors = ["fable", "carbon", "codex"]
+advisors = ["opus", "codex", "gemini"]
 fanout = 2
 tools = []
-paths = ["**/PLAN.md", "**/implementation_plan.md", "**/rl_learn/**"]
-keywords = ["experiment", "ablation", "curriculum", "hypothesis", "plan review", "实验设计", "方案评审", "对照实验"]
-focus = "Challenge problem framing, propose higher-leverage experimental controls or simpler mechanisms, and name concrete falsifiable checks before implementation begins."
+paths = ["**/PLAN.md", "**/implementation_plan.md", "**/RFC*.md", "**/PRD*.md"]
+keywords = ["experiment", "ablation", "hypothesis", "plan review", "tradeoff", "prd", "rfc"]
+focus = "Challenge problem framing, single-writer state ownership, propose simpler mechanisms or stronger controls, and name concrete falsifiable checks before implementation begins."
 
 [[routes]]
 name = "computer-use"
 aliases = ["cua", "gui", "browser", "ui-automation"]
-description = "GUI desktop control, browser automation, Hammerspoon, AppleScript, screenshots, mouse/keyboard actions"
+description = "GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
 callers = ["agy", "claude"]
-advisors = ["codex", "carbon"]
+advisors = ["codex", "gemini"]
 fanout = 1
-tools = ["*computer*", "*browser*", "*playwright*", "*playwriter*", "*screencapture*", "*peekaboo*"]
-paths = ["**/.hammerspoon/**", "**/browser*"]
-keywords = ["computer use", "computer-use", "hammerspoon", "osascript", "applescript", "cliclick", "agent-browser", "playwriter", "screenshot"]
+tools = ["*computer*", "*browser*", "*playwright*", "*screencapture*"]
+paths = ["**/browser*", "**/e2e/**"]
+keywords = ["computer use", "computer-use", "playwright", "osascript", "applescript", "screenshot", "ui automation"]
 focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."
 
 [[routes]]
@@ -119,24 +99,24 @@ name = "infra"
 aliases = ["systems", "arch", "architecture", "design"]
 description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
 callers = []
-advisors = ["fable", "codex", "carbon"]
+advisors = ["opus", "codex", "gemini"]
 fanout = 1
 tools = []
 paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
-keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "tailscale", "cloudflare", "concurrency", "race condition", "rollout", "架构", "系统设计", "状态机"]
+keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "concurrency", "race condition", "rollout"]
 focus = "Check layer ownership, single-writer invariants, state-machine exits (failures/timeouts/crashes), idempotent rerun convergence, and rollout compatibility."
 
 [[routes]]
 name = "prose"
-aliases = ["writing", "docs", "copy", "text", "zh", "en"]
-description = "Prose writing, essays, blog posts, Obsidian notes, documentation clarity, wording, translation, and tone polish"
+aliases = ["writing", "docs", "copy", "text"]
+description = "Prose writing, essays, blog posts, documentation clarity, wording, and tone polish"
 callers = []
-advisors = ["carbon", "opus", "fable"]
+advisors = ["gemini", "opus", "codex"]
 fanout = 1
 tools = []
-paths = ["~/Vault/**", "**/*blog*/**", "**/README.md", "**/docs/**/*.md"]
-keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite", "润色", "行文", "措辞", "文章", "博客", "文风", "改写", "翻译"]
-focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and AI cliches without flattening the author's voice."
+paths = ["**/README.md", "**/docs/**/*.md", "**/blog/**"]
+keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite"]
+focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."
 ```
 
 ---
@@ -144,7 +124,7 @@ focus = "Evaluate argument structure, sentence rhythm, concision, and concrete w
 ## 3. Multi-Advisor Routing & Budget Selection
 
 1. **Explicit target(s) (`--to a[,b,...]`)**:
-   - Comma-separated or repeated `--to` selects an explicit ordered advisor set (e.g., `--to fable,carbon`).
+   - Comma-separated or repeated `--to` selects an explicit ordered advisor set (e.g., `--to opus,codex`).
    - Explicit `--to` bypasses `skip_callers`/`skip_models`, while still checking rolling `[budget]` caps unless `--force` is passed.
 2. **Route `fanout` (`fanout >= 1`)**:
    - When a route matches (by `--topic`, `tools`, `paths`, `keywords`, or optional Jev `Choice`), `resolve_route` walks `route.advisors` (falling back to `defaults.advisors`), skipping entries excluded by:
@@ -195,7 +175,7 @@ When `len(selected_advisors) > 1`:
   - `UNANIMOUS` when all succeeded advisors return the same `VERDICT`.
   - `SPLIT` when succeeded advisors return different `VERDICT` values.
 - Output header:
-  `PANEL VERDICT: <worst_verdict> (agreement: UNANIMOUS|SPLIT — fable=..., carbon=...)` followed by each advisor's full structured response.
+  `PANEL VERDICT: <worst_verdict> (agreement: UNANIMOUS|SPLIT — opus=..., codex=...)` followed by each advisor's full structured response.
 
 ---
 
@@ -219,7 +199,7 @@ Key flags on `review`:
 - `-y, --yes`: Execute immediately, bypassing `approval.mode = "propose"`.
 - `--propose`: Force proposal mode even if `approval.mode = "auto"`.
 - `--topic <name>`: Route by task domain (`plan`, `experiment`, `computer-use`, `infra`, `prose`).
-- `--to <a[,b]>`: Target one or multiple advisors in parallel (e.g. `--to fable,carbon`).
+- `--to <a[,b]>`: Target one or multiple advisors in parallel (e.g. `--to opus,codex`).
 - `--plan <path>`: Review a plan Markdown file in low-cost single-pass mode.
 - `--no-tools` / `--with-tools`: Explicitly disable or enable advisor repo-reading tools.
 - `-f, --force`: Bypass recursion and rolling budget caps.

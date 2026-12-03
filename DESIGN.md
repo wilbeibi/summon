@@ -2,9 +2,9 @@
 
 ## 1. Goal and Problem
 
-Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `/advisor` (`advisor_20260301`) pairs a cheap executor (Haiku/Sonnet) with a stronger model from the same vendor (Opus/Fable) via a zero-argument server-side tool. That design solves vertical cost scaling inside one API provider, but misses three requirements when an operator already runs frontier agents (`agy`, `claude`, `codex`) across Herdr (`hc`) and Rex:
+Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `/advisor` (`advisor_20260301`) pairs a cheap executor (Haiku/Sonnet) with a stronger model from the same vendor (Opus) via a zero-argument server-side tool. That design solves vertical cost scaling inside one API provider, but misses three requirements when an operator already runs multiple frontier agent CLIs (`claude`, `codex`, `agy`):
 
-1. **Task-specific cross-family routing**: Different model families lead in different regimes. An operator wants policy-driven routing by task domain and caller — for example, `agy` and `claude` consulting `codex` (`gpt-6.2-astra`) on computer-use tasks, consulting `fable` on infrastructure/systems design, and consulting `gemini` (`gemini-4-carbon-high`) on prose and language work.
+1. **Task-specific cross-family routing**: Different model families lead in different regimes. An operator wants policy-driven routing by task domain and caller — for example, `agy` and `claude` consulting `codex` on computer-use tasks, consulting `opus` on infrastructure/systems design, and consulting `gemini` on prose and documentation work.
 2. **Repository-grounded verification**: Anthropic's server-side advisor has zero tools and sees only files the executor chose to read. Unread callers, config files, and runbooks remain invisible to both models.
 3. **Harness-enforced completion review**: Purely voluntary `advisor()` calls fail under confident tunnel vision and premature turn completion.
 
@@ -17,9 +17,9 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
 Every architectural choice in `summon` rests on explicit systems-design principles:
 
 - **Right layer (`right layer`)**:
-  - *Execution*: Delegate advisor turns to installed subscription CLIs (`codex exec`, `claude -p`, `agy -p`) under their native read-only flags instead of re-implementing multi-provider tool loops over API keys. On this host, frontier models run on flat-rate subscriptions (`ChatGPT`, `Claude Pro/Max`, `Antigravity`), whereas proxy API keys bill per token.
-  - *Context*: Assemble context from structured session transcripts (`catchup` / `transcript_path`) and Git state rather than terminal viewport scraping (`hc read` / Rex panes) or executor self-summaries.
-  - *Multiplexers*: Keep `summon` as a plain CLI usable identically in Herdr, Rex, SSH, or bare shells; use `hc run --bg` only as an optional interactive deep-investigation backend (`--deep`).
+  - *Execution*: Delegate advisor turns to installed subscription CLIs (`codex exec`, `claude -p`, `agy -p`) under their native read-only flags instead of re-implementing multi-provider tool loops over API keys. Frontier models often run on flat-rate CLI subscriptions (`ChatGPT`, `Claude Pro/Max`, `Antigravity`), whereas API keys bill per token.
+  - *Context*: Assemble context from structured session transcripts (via optional `catchup` or direct JSONL `transcript_path` parsing) and Git state rather than terminal viewport scraping or executor self-summaries.
+  - *Multiplexers*: Keep `summon` as a plain CLI usable identically in SSH, tmux, or bare shells without terminal-viewport scraping.
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
   - Code implements routing evaluation, context bundling, sandboxed process execution, hook protocol translation, and atomic deduplication.
   - Task domains (`computer-use`, `infra`, `prose`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`). Adding or retargeting a domain requires zero code edits.
@@ -42,7 +42,7 @@ Every architectural choice in `summon` rests on explicit systems-design principl
 
 1. **Subscription-only auth by default**: `summon` never routes frontier consultations through pay-as-you-go API keys unless explicitly configured. `claude` subprocesses always strip `ANTHROPIC_API_KEY` from their inherited environment (preventing `.zshenv` API-key fallback) and never pass `--bare`. `summon doctor` verifies live auth modes across all configured runners.
 2. **Enforced read-only advisors**: Advisor subprocesses enforce read-only execution via CLI flags/settings, never by prompt instruction alone.
-3. **Zero recursion**: Every advisor subprocess receives `ADVISE_DEPTH=1` (and `--label role=advisor` for `hc run --bg`). Both `summon review` (unless `--force`) and `summon hook stop` exit `0` immediately when `ADVISE_DEPTH` is non-empty or the hosting `hc` terminal carries `role=advisor`.
+3. **Zero recursion**: Every advisor subprocess receives `ADVISE_DEPTH=1`. Both `summon review` (unless `--force`) and `summon hook stop` exit `0` immediately when `ADVISE_DEPTH` is non-empty.
 4. **Bounded, fail-open hooks**: `summon hook stop` blocks at most **once** per `(session_id, turn_key)`. Any configuration error, missing binary, classifier error, subprocess failure, or deadline expiry kills the advisor process group (`SIGKILL` after grace) and allows the turn to stop normally (`exit 0`).
 5. **No orphan subprocesses**: Every advisor CLI runs in a dedicated POSIX session/process group (`start_new_session=True`). Timeout or parent interruption terminates the whole process group, never leaving background `claude`/`codex`/`agy` processes burning quota.
 6. **Self-advising avoidance**: Routing walks the matched route's ordered `advisors` list and skips entries whose `skip_callers` or `skip_models` match the current caller, selecting the first orthogonal advisor (unless the user explicitly passed `--to <advisor>`).
@@ -63,8 +63,8 @@ Every architectural choice in `summon` rests on explicit systems-design principl
 Before enabling silent autonomous escalation, an operator needs labeled data showing *when* summoning an advisor is worth the latency and quota, and *which* advisor (or panel) fits each cognitive phase:
 
 1. With `[approval] mode = "propose"` in `config.toml`, an agent's voluntary `summon` call spends **zero tokens**: it resolves routing, checks rolling quota budgets, appends an immutable `kind="proposal"` row (`prop_...`) carrying turn features to `events.jsonl`, and prints one-line `summon confirm <prop_id>` / `summon skip <prop_id>` commands.
-2. The human confirms (`summon confirm <prop_id>`), redirects (`summon confirm <prop_id> --to carbon`), or rejects (`summon skip <prop_id>`). Confirming or skipping appends an immutable `kind="decision"` row (`approved` | `redirected` | `rejected`). Even if `skip` is omitted, an unconfirmed `proposal` row in a finished session is recognizable without cleanup locks.
-3. Passing `-y` / `--yes` when the human explicitly requested the consultation, or typing `summon review` at a shell prompt, skips the wait for confirmation. `summon` appends the `proposal` row and an `approved` decision marked `implicit`, then consults.
+2. The human confirms (`summon confirm <prop_id>`), redirects (`summon confirm <prop_id> --to codex`), or rejects (`summon skip <prop_id>`). Confirming or skipping appends an immutable `kind="decision"` row (`approved` | `redirected` | `rejected`). Even if `skip` is omitted, an unconfirmed `proposal` row in a finished session is recognizable without cleanup locks.
+3. Passing `-y` / `--yes` when the human explicitly requested the consultation, or typing `summon review` at an interactive shell prompt, skips the wait for confirmation. `summon` appends the `proposal` row and an `approved` decision marked `implicit`, then consults.
 
 ### Cost and Quota Discipline
 
@@ -73,7 +73,7 @@ Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-
 1. **Nested-advisor suppression**: `claude` subprocesses receive `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` so an advisor call never triggers inner `/advisor` calls.
 2. **Plan-focused light mode (`--plan <file>` / `--no-tools`)**: Reviewing a written plan (`--plan DESIGN.md`) sends only the plan document, user goal, and compact Git status with repo-crawling tools disabled by default (`--no-tools`), completing in a single forward pass (~3-5k input tokens per model) instead of multi-turn repo crawling.
 3. **Rolling window caps (`[budget]`)**: `events.jsonl` acts as the single source of truth for per-advisor (`max_calls_per_5h`) and global (`max_calls_per_hour`) rolling call caps. When the primary advisor hits its cap, routing automatically falls back to the next eligible advisor in the route (or stops with a clear budget message).
-4. **Targeted multi-advisor fan-out (`fanout = 2` / `--to fable,carbon`)**: Parallel consultation across multiple advisors (e.g., `fable` + `carbon` reviewing an experiment or architecture plan before `Neon` or `Codex` executes it) runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` vs `SPLIT` lattice) at zero extra LLM synthesis cost.
+4. **Targeted multi-advisor fan-out (`fanout = 2` / `--to opus,codex`)**: Parallel consultation across multiple advisors (for example, `opus` + `codex` reviewing an experiment or architecture plan before execution) runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` vs `SPLIT` lattice) at zero extra LLM synthesis cost.
 
 ### Failure and Edge-Case Walk
 
@@ -88,7 +88,7 @@ Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-
 
 ## 5. Boundary Findings Established Before v1
 
-Direct empirical checks on `mac-mini` (2026-11-30) shaped three CLI contracts in `SPEC.md`:
+Direct empirical checks against the three CLIs shaped the contracts in `SPEC.md`:
 
 1. **`agy` headless flags**:
    - `-p` takes the prompt as its immediate argument (`-p "<prompt>"` must come after flags or as `-p=...`).
@@ -97,17 +97,16 @@ Direct empirical checks on `mac-mini` (2026-11-30) shaped three CLI contracts in
 2. **`codex exec` and hooks**:
    - `codex exec` loads `~/.codex/hooks.json` (`SessionStart`, `UserPromptSubmit`, `Stop`). `ADVISE_DEPTH=1` in the child environment is therefore mandatory to prevent recursive `Stop` hook execution.
    - Working read-only invocation: `codex exec -s read-only --ephemeral --skip-git-repo-check -C <cwd> -m <model> -o <outfile> -` with prompt on stdin.
-3. **`claude` headless and `.zshenv` API key**:
-   - Non-interactive `zsh` shells source `~/.zshenv` -> `~/.config/env.conf`, which sets `ANTHROPIC_API_KEY` and silently flips `claude` from subscription OAuth to pay-as-you-go API billing. `--bare` also disables OAuth/keychain.
+3. **`claude` headless and ambient API keys**:
+   - Non-interactive shells often source `~/.zshenv` or similar env files that export `ANTHROPIC_API_KEY`, silently flipping `claude` from subscription OAuth to pay-as-you-go API billing. `--bare` also disables OAuth/keychain.
    - Working read-only invocation: `env -u ANTHROPIC_API_KEY claude -p --model <model> --tools "Read,Grep,Glob" --strict-mcp-config --no-session-persistence --disable-slash-commands --setting-sources "" --system-prompt "<sys>" "<prompt>"`.
 4. **Caller auto-detection without `--dir` ambiguity**:
-   - Multiple terminals routinely share `cwd` (e.g., `~/.config`). `summon` resolves caller identity deterministically via `ANTIGRAVITY_CONVERSATION_ID` (`agy`), `CODEX_THREAD_ID` (`codex`), and ancestor-PID lookup in `~/.claude/sessions/<pid>.json` (`claude`).
+   - Multiple terminals routinely share a working directory. `summon` resolves caller identity deterministically via `ANTIGRAVITY_CONVERSATION_ID` (`agy`), `CODEX_THREAD_ID` (`codex`), and ancestor-PID lookup in `~/.claude/sessions/<pid>.json` (`claude`).
 
 ---
 
-## 6. Deferred Items (Post-v1)
+## 6. Deferred Items
 
-- **Jev as an escalation gate**: Deferred until `events.jsonl` + `summon rate <id> useful|noise` collects >=100 labeled consultations. Jev is supported in v1 strictly as an **opt-in route `Choice` classifier** (`classifier.mode = "jev"`) run once *after* consultation is already triggered and deterministic route matchers missed.
-- **Mid-turn `PostToolUse` / `PostToolUseFailure` nudges**: Deferred until two weeks of `events.jsonl` show voluntary pull + `Stop` gate missing mid-turn thrashing.
-- **Parallel multi-advisor jury**: Deferred; users can run `summon review --to X` and `summon review --to Y` explicitly when desired.
-- **Dedicated Rex / Herdr UI chrome**: Deferred; `summon` works natively as a CLI inside any Rex or Herdr terminal, and `--deep` reuses `hc run --bg` directly.
+- **Jev as an escalation gate**: Deferred until `events.jsonl` + `summon rate <id> useful|noise` collects >=100 labeled consultations. Jev is supported strictly as an **opt-in route `Choice` classifier** (`classifier.mode = "jev"`) run once *after* consultation is already triggered and deterministic route matchers missed.
+- **Mid-turn `PostToolUse` / `PostToolUseFailure` nudges**: Deferred until logged `events.jsonl` history shows voluntary pull + `Stop` gate missing mid-turn thrashing.
+- **Dedicated terminal multiplexer UI chrome**: Deferred; `summon` works natively as a CLI inside any terminal.

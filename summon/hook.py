@@ -2,71 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-import hashlib
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
-import shutil
-import subprocess
-from typing import Any
 
-from .bundle import (
-    TurnFacts,
-    assemble_bundle,
-    build_advisor_contract,
-    collect_git_summary,
-    collect_turn_facts,
-    detect_caller_from_hook,
-)
-from .config import Config, StopGateConfig, state_dir
+from .adapters import collect_turn_facts, detect_caller_from_hook, get_adapter
+from .bundle import TurnFacts
+from .config import Config, ConfigError, StopGateConfig
+from .engine import ConsultRequest, execute_consultation
+from .ledger import Ledger
 from .router import RoutingContext, resolve_route
-from .runners import append_event, new_advice_id, read_events, run_headless_advisor
-
-
-def _allow_output(harness: str) -> str:
-    if harness == "agy":
-        return json.dumps({"decision": "allow"})
-    return ""
-
-
-def _block_output(harness: str, advisor_id: str, route_name: str, advice_text: str) -> str:
-    reason = f"[Advisor ({advisor_id} via route:{route_name})]\n{advice_text.strip()}"
-    if harness == "agy":
-        return json.dumps({"decision": "continue", "reason": reason}, ensure_ascii=False)
-    return json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False)
-
-
-def _hc_terminal_is_advisor() -> bool:
-    term_id = os.environ.get("HC_TERMINAL_ID", "").strip()
-    if not term_id:
-        return False
-    hc_bin = shutil.which("hc") or str(Path.home() / ".local" / "bin" / "hc")
-    if not os.path.isfile(hc_bin):
-        return False
-    try:
-        proc = subprocess.run([hc_bin, "get", term_id, "--json"], capture_output=True, text=True, timeout=3)
-        if proc.returncode != 0:
-            return False
-        info = json.loads(proc.stdout)
-        labels = info.get("labels") if isinstance(info, dict) else None
-        return isinstance(labels, dict) and labels.get("role") == "advisor"
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return False
-
-
-def _already_consulted_this_turn(session_id: str, turn_key: str, sdir: Path) -> bool:
-    if not session_id or not turn_key:
-        return False
-    for row in reversed(read_events(limit=100, base_dir=sdir)):
-        if (
-            row.get("kind") == "consult"
-            and row.get("session_id") == session_id
-            and row.get("turn_key") == turn_key
-            and row.get("status") == "ok"
-        ):
-            return True
-    return False
 
 
 def should_trigger_stop_review(facts: TurnFacts, gate: StopGateConfig) -> tuple[bool, str]:
@@ -80,31 +26,6 @@ def should_trigger_stop_review(facts: TurnFacts, gate: StopGateConfig) -> tuple[
     return False, "clean_or_readonly_turn"
 
 
-def try_claim_turn(harness: str, session_id: str, turn_key: str, sdir: Path) -> Path | None:
-    claims_dir = sdir / "claims"
-    claims_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(f"{harness}:{session_id}:{turn_key}".encode("utf-8")).hexdigest()[:24]
-    claim_path = claims_dir / f"{harness}_{digest}.claim"
-    try:
-        fd = os.open(claim_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        return None
-    try:
-        meta = json.dumps(
-            {
-                "harness": harness,
-                "session_id": session_id,
-                "turn_key": turn_key,
-                "pid": os.getpid(),
-                "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
-        )
-        os.write(fd, (meta + "\n").encode("utf-8"))
-    finally:
-        os.close(fd)
-    return claim_path
-
-
 def handle_stop_hook(
     stdin_raw: str,
     config: Config,
@@ -113,7 +34,7 @@ def handle_stop_hook(
     catchup_bin: str | None = None,
 ) -> tuple[str, int]:
     """Process Stop hook input and return (stdout_text, exit_code). Strictly fail-open (exit 0)."""
-    state_root = sdir or state_dir()
+    ledger = Ledger(sdir)
 
     try:
         payload = json.loads(stdin_raw) if stdin_raw.strip() else {}
@@ -123,114 +44,84 @@ def handle_stop_hook(
         return "", 0
 
     identity = detect_caller_from_hook(payload, harness_override=harness_override)
-    harness = identity.caller
+    adapter = get_adapter(identity.caller)
 
     if not config.stop_gate.enabled:
-        return _allow_output(harness), 0
+        return adapter.format_hook_allow(), 0
 
     depth = os.environ.get("ADVISE_DEPTH", "").strip()
     if depth and depth != "0":
-        return _allow_output(harness), 0
+        return adapter.format_hook_allow(), 0
 
-    # Subagent & non-normal stop guards
-    if payload.get("agent_id"):
-        return _allow_output(harness), 0
-    codex_env_tid = os.environ.get("CODEX_THREAD_ID", "").strip()
-    if harness == "codex" and codex_env_tid and identity.session_id and codex_env_tid != identity.session_id:
-        return _allow_output(harness), 0
-    if harness == "agy":
-        term_reason = payload.get("terminationReason")
-        if term_reason is not None and term_reason != "NO_TOOL_CALL":
-            return _allow_output(harness), 0
+    if adapter.should_skip_hook(payload, identity):
+        return adapter.format_hook_allow(), 0
 
-    # Single-review-per-turn continuation guards
-    if payload.get("stop_hook_active") is True or payload.get("continuationActive") is True:
-        return _allow_output(harness), 0
+    if payload.get("stop_hook_active") or payload.get("continuationActive"):
+        return adapter.format_hook_allow(), 0
 
-    if _hc_terminal_is_advisor():
-        return _allow_output(harness), 0
+    if not identity.session_id or ledger.already_consulted_turn(identity.session_id, identity.turn_key):
+        return adapter.format_hook_allow(), 0
 
-    if not identity.session_id:
-        return _allow_output(harness), 0
-
-    if _already_consulted_this_turn(identity.session_id, identity.turn_key, state_root):
-        return _allow_output(harness), 0
-
-    last_asst = str(payload.get("last_assistant_message") or "")
-    last_user = str(payload.get("lastUserInput") or "")
     facts = collect_turn_facts(
         identity,
-        last_assistant_override=last_asst,
-        last_user_override=last_user,
+        last_assistant_override=str(payload.get("last_assistant_message") or ""),
+        last_user_override=str(payload.get("lastUserInput") or ""),
         catchup_bin=catchup_bin,
     )
-
     triggered, trigger_reason = should_trigger_stop_review(facts, config.stop_gate)
     if not triggered:
-        return _allow_output(harness), 0
+        return adapter.format_hook_allow(), 0
 
-    claim_file = try_claim_turn(harness, identity.session_id, identity.turn_key, state_root)
-    if claim_file is None:
-        return _allow_output(harness), 0
+    bstat = ledger.budget_status(config)
+    if bstat.over_1h:
+        return adapter.format_hook_allow(), 0
 
-    prompt_text = facts.user_requests[-1] if facts.user_requests else last_user
-    all_touched = tuple(facts.turn_edited_files + facts.turn_read_files)
+    prompt_text = facts.user_requests[-1] if facts.user_requests else str(payload.get("lastUserInput") or "")
     rctx = RoutingContext(
-        caller=harness,
+        caller=identity.caller,
         caller_model=facts.caller_model or identity.caller_model,
         tools_used=tuple(facts.tools_used),
-        paths_touched=all_touched,
+        paths_touched=tuple(facts.turn_edited_files + facts.turn_read_files),
         cwd=identity.cwd,
         prompt_text=prompt_text,
+        exhausted_advisors=bstat.exhausted_advisors,
     )
     decision = resolve_route(config, rctx)
-    git_summary = collect_git_summary(identity.cwd, facts.turn_edited_files)
-    contract = build_advisor_contract(decision.focus)
+    if decision.advisor_id in bstat.exhausted_advisors:
+        return adapter.format_hook_allow(), 0
+
+    if ledger.try_claim_turn(identity.caller, identity.session_id, identity.turn_key) is None:
+        return adapter.format_hook_allow(), 0
+
+    # Stop hooks always run a single advisor to keep turn-end latency bounded.
+    single_decision = replace(
+        decision,
+        advisor_ids=(decision.advisor_id,),
+        advisors=(decision.advisor,),
+    )
     stop_question = (
         f"The executor is attempting to finish its turn ({trigger_reason}). "
         "Verify whether the changes are complete, safe, and tested at the right layer. "
         "Reply VERDICT: PROCEED unless there is an actionable defect, missed requirement, or missing verification."
     )
-    bundle = assemble_bundle(identity, facts, git_summary, question=stop_question)
-
-    aid = new_advice_id()
     timeout_s = min(config.stop_gate.timeout_seconds, decision.advisor.timeout_seconds)
-    result = run_headless_advisor(
-        decision.advisor,
-        contract,
-        bundle,
-        cwd=identity.cwd,
-        timeout_s=timeout_s,
-        advice_id=aid,
+    req = ConsultRequest(
+        identity=identity,
+        facts=facts,
+        decision=single_decision,
+        action="review",
+        question=stop_question,
+        access="readonly",
+        timeout_override=timeout_s,
+        trigger=f"hook:stop:{trigger_reason}",
         strict_verdict=True,
     )
+    try:
+        panel = execute_consultation(config, ledger, req)
+    except ConfigError:
+        return adapter.format_hook_allow(), 0
 
-    append_event(
-        {
-            "kind": "consult",
-            "advice_id": aid,
-            "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "trigger": f"hook:stop:{trigger_reason}",
-            "caller": harness,
-            "caller_model": facts.caller_model or identity.caller_model,
-            "session_id": identity.session_id,
-            "turn_key": identity.turn_key,
-            "cwd": identity.cwd,
-            "route": decision.route_name,
-            "matched_by": decision.matched_by,
-            "advisor": decision.advisor_id,
-            "runner": decision.advisor.runner,
-            "advisor_model": decision.advisor.model,
-            "mode": result.mode,
-            "status": result.status,
-            "verdict": result.verdict,
-            "duration_ms": result.duration_ms,
-            "exit_code": result.exit_code,
-        },
-        base_dir=state_root,
-    )
-
+    result = panel.results[0]
     if result.status != "ok" or result.verdict in (None, "PROCEED"):
-        return _allow_output(harness), 0
-
-    return _block_output(harness, decision.advisor_id, decision.route_name, result.raw_output), 0
+        return adapter.format_hook_allow(), 0
+    return adapter.format_hook_block(decision.advisor_id, decision.route_name, result.raw_output), 0

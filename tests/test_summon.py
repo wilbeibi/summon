@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import subprocess
 import sys
@@ -20,43 +21,80 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from summon.bundle import (  # noqa: E402
-    collect_git_summary,
-    detect_caller_from_env,
-    parent_is_interactive_shell,
-    parse_catchup_markdown,
-)
+from summon.adapters import detect_caller_from_env, get_adapter, parent_is_interactive_shell  # noqa: E402
+from summon.bundle import collect_git_summary, parse_catchup_markdown  # noqa: E402
 from summon.config import ConfigError, load_config, parse_config  # noqa: E402
+from summon.engine import run_advisor  # noqa: E402
 from summon.hook import handle_stop_hook, should_trigger_stop_review  # noqa: E402
+from summon.ledger import Ledger  # noqa: E402
 from summon.router import RoutingContext, RoutingError, resolve_route  # noqa: E402
-from summon.runners import (  # noqa: E402
-    append_event,
-    build_headless_command,
-    compute_budget_status,
-    run_headless_advisor,
-)
 
 BIN_SUMMON = str(ROOT / "bin" / "summon")
+
+ALIAS_AND_CROSS_MODEL_TOML = """\
+version = 1
+
+[defaults]
+advisors = ["opus", "codex", "gemini"]
+
+[advisors.opus]
+runner = "claude"
+model = "opus"
+skip_callers = []
+skip_models = ["*opus*"]
+max_calls_per_5h = 6
+
+[advisors.codex]
+runner = "codex"
+model = "gpt-5.4"
+skip_callers = ["codex"]
+max_calls_per_5h = 10
+
+[advisors.gemini]
+runner = "agy"
+model = "gemini-2.5-pro"
+skip_callers = []
+skip_models = ["*gemini-2.5-pro*"]
+max_calls_per_5h = 10
+
+[advisors.gemini_alias]
+runner = "agy"
+model = "gemini-2.5-pro"
+skip_callers = []
+skip_models = ["*gemini-2.5-pro*"]
+max_calls_per_5h = 10
+
+[[routes]]
+name = "plan"
+advisors = ["opus", "gemini", "codex"]
+fanout = 2
+"""
 
 
 class RoutingContractTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = load_config(ROOT / "config.example.toml")
 
-    def test_task_domain_routing_neon_to_carbon_and_fanout_table(self) -> None:
-        # Oracle: SPEC.md Section 2 & 3 (plan fanout=2, Neon->Carbon unlocked, Carbon->Opus self-exclusion, alias dedup).
+    def test_task_domain_routing_self_exclusion_and_fanout_table(self) -> None:
+        # Oracle: SPEC.md Section 2 & 3 (plan fanout=2, cross-family self-exclusion, path/tool/keyword routing, budget fallback).
         cases = [
             (
-                "neon_experiment_plan_gets_fable_and_carbon_panel",
-                RoutingContext(caller="agy", caller_model="gemini-4-neon-high", prompt_text="做 RL stage 2 实验设计和对照实验"),
+                "agy_experiment_plan_gets_opus_and_codex_panel",
+                RoutingContext(caller="agy", prompt_text="Design ablation experiment and hypothesis checks"),
                 "plan",
-                ("fable", "carbon"),
+                ("opus", "codex"),
             ),
             (
-                "carbon_caller_on_plan_skips_carbon_to_fable_and_codex",
-                RoutingContext(caller="agy", caller_model="gemini-4-carbon-high", explicit_topic="plan"),
+                "claude_caller_on_plan_skips_opus_to_codex_and_gemini",
+                RoutingContext(caller="claude", explicit_topic="plan"),
                 "plan",
-                ("fable", "codex"),
+                ("codex", "gemini"),
+            ),
+            (
+                "codex_caller_on_plan_skips_codex_to_opus_and_gemini",
+                RoutingContext(caller="codex", explicit_topic="plan"),
+                "plan",
+                ("opus", "gemini"),
             ),
             (
                 "agy_computer_use_by_tool",
@@ -66,68 +104,60 @@ class RoutingContractTests(unittest.TestCase):
             ),
             (
                 "claude_computer_use_by_keyword",
-                RoutingContext(caller="claude", prompt_text="Use Hammerspoon to move window"),
+                RoutingContext(caller="claude", prompt_text="Use AppleScript to move window"),
                 "computer-use",
                 ("codex",),
             ),
             (
                 "codex_caller_filtered_out_of_computer_use_route",
-                RoutingContext(caller="codex", prompt_text="Use Hammerspoon to move window"),
+                RoutingContext(caller="codex", prompt_text="Use AppleScript to move window"),
                 "default",
-                ("fable",),
+                ("opus",),
             ),
             (
-                "infra_routes_to_fable_for_codex",
+                "infra_routes_to_opus_for_codex",
                 RoutingContext(caller="codex", prompt_text="Check single writer invariant in daemon"),
                 "infra",
-                ("fable",),
+                ("opus",),
             ),
             (
-                "infra_skips_fable_when_caller_is_already_fable",
-                RoutingContext(caller="claude", caller_model="claude-fable-5-2", explicit_topic="infra"),
+                "infra_skips_opus_for_claude_caller",
+                RoutingContext(caller="claude", explicit_topic="infra"),
                 "infra",
                 ("codex",),
             ),
             (
-                "vault_requirements_note_routes_to_fable_and_carbon_plan_before_prose",
+                "rfc_doc_routes_to_plan_before_prose",
                 RoutingContext(
-                    caller="agy",
-                    caller_model="gemini-4-neon-high",
-                    cwd=str(Path.home() / "Vault"),
-                    paths_touched=(str(Path.home() / "Vault" / "Meta-Obsidian" / "FreshRSS 与 Obsidian 剪藏阅读需求.md"),),
-                    prompt_text="评审这份需求",
+                    caller="codex",
+                    cwd="/repo",
+                    paths_touched=("/repo/docs/RFC-001.md",),
+                    prompt_text="Review this RFC",
                 ),
                 "plan",
-                ("fable", "carbon"),
+                ("opus", "gemini"),
             ),
             (
-                "prose_in_vault_from_neon_routes_to_carbon",
-                RoutingContext(caller="agy", caller_model="gemini-4-neon-high", cwd=str(Path.home() / "Vault" / "daily"), prompt_text="整理笔记"),
+                "prose_in_docs_from_claude_routes_to_gemini",
+                RoutingContext(caller="claude", paths_touched=("/repo/docs/guide.md",), prompt_text="Check clarity"),
                 "prose",
-                ("carbon",),
+                ("gemini",),
             ),
             (
-                "prose_from_carbon_skips_carbon_to_opus",
-                RoutingContext(caller="agy", caller_model="gemini-4-carbon-high", prompt_text="帮我润色这段博客行文"),
+                "prose_from_agy_skips_gemini_to_opus",
+                RoutingContext(caller="agy", prompt_text="Polish this README prose and tone"),
                 "prose",
                 ("opus",),
             ),
             (
-                "explicit_multi_target_deduplicates_carbon_gemini_alias",
-                RoutingContext(caller="codex", explicit_to=("carbon", "gemini", "fable")),
-                "explicit",
-                ("carbon", "fable"),
-            ),
-            (
-                "budget_exhausted_fable_falls_back_to_carbon_and_codex_in_plan",
+                "budget_exhausted_opus_falls_back_to_codex_and_gemini_in_plan",
                 RoutingContext(
-                    caller="agy",
-                    caller_model="gemini-4-neon-high",
+                    caller="human",
                     explicit_topic="plan",
-                    exhausted_advisors=frozenset({"fable"}),
+                    exhausted_advisors=frozenset({"opus"}),
                 ),
                 "plan",
-                ("carbon", "codex"),
+                ("codex", "gemini"),
             ),
         ]
         for name, ctx, want_route, want_advisors in cases:
@@ -138,6 +168,24 @@ class RoutingContractTests(unittest.TestCase):
                     (want_route, want_advisors),
                     f"case={name}: input={ctx}, got=({got.route_name}, {got.advisor_ids}, by={got.matched_by})",
                 )
+
+    def test_same_cli_cross_model_exclusion_and_alias_deduplication(self) -> None:
+        # Oracle: SPEC.md Section 3 (skip_callers=[] filters only by skip_models; duplicate (runner, model) aliases deduplicate).
+        cfg = parse_config(ALIAS_AND_CROSS_MODEL_TOML)
+        same_cli_other_model = resolve_route(
+            cfg,
+            RoutingContext(caller="claude", caller_model="claude-sonnet-4", explicit_topic="plan"),
+        )
+        self.assertEqual(same_cli_other_model.advisor_ids, ("opus", "gemini"))
+
+        same_model = resolve_route(
+            cfg,
+            RoutingContext(caller="claude", caller_model="claude-opus-4", explicit_topic="plan"),
+        )
+        self.assertEqual(same_model.advisor_ids, ("gemini", "codex"))
+
+        dedup = resolve_route(cfg, RoutingContext(caller="codex", explicit_to=("gemini", "gemini_alias", "opus")))
+        self.assertEqual((dedup.route_name, dedup.advisor_ids), ("explicit", ("gemini", "opus")))
 
     def test_jev_classifier_fallback_and_confidence_gate(self) -> None:
         # Oracle: SPEC.md Section 3 (Jev Choice used only on deterministic miss, gated by min_confidence, fails open).
@@ -158,7 +206,7 @@ class RoutingContractTests(unittest.TestCase):
         try:
             ctx = RoutingContext(caller="claude", prompt_text="Make this opening paragraph sing")
             got_high = resolve_route(cfg, ctx, http_post=fake_jev_high)
-            self.assertEqual((got_high.route_name, got_high.advisor_id), ("prose", "carbon"))
+            self.assertEqual((got_high.route_name, got_high.advisor_id), ("prose", "gemini"))
 
             got_low = resolve_route(cfg, ctx, http_post=fake_jev_low)
             self.assertEqual(got_low.route_name, "default")
@@ -174,10 +222,10 @@ class RoutingContractTests(unittest.TestCase):
     def test_unknown_topic_or_advisor_raises_with_suggestion(self) -> None:
         with self.assertRaisesRegex(RoutingError, "Did you mean 'infra'"):
             resolve_route(self.cfg, RoutingContext(explicit_topic="infr"))
-        with self.assertRaisesRegex(RoutingError, "Did you mean 'fable'"):
-            resolve_route(self.cfg, RoutingContext(explicit_to="fabl"))
+        with self.assertRaisesRegex(RoutingError, "Did you mean 'opus'"):
+            resolve_route(self.cfg, RoutingContext(explicit_to="opu"))
         with self.assertRaises(ConfigError):
-            parse_config('[defaults]\nadvisors = ["missing"]\n[advisors.fable]\nrunner="claude"\nmodel="fable"\n')
+            parse_config('[defaults]\nadvisors = ["missing"]\n[advisors.opus]\nrunner="claude"\nmodel="opus"\n')
 
 
 class RunnerCostAndIsolationTests(unittest.TestCase):
@@ -189,17 +237,17 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
         old_key = os.environ.get("ANTHROPIC_API_KEY")
         os.environ["ANTHROPIC_API_KEY"] = "sk-ant-should-be-stripped"
         try:
-            c_argv, _, c_env = build_headless_command(
-                self.cfg.advisors["fable"], "SYS", "BUNDLE", "/tmp", 60, no_tools=True
+            c_argv, _, c_env = get_adapter("claude").build_command(
+                self.cfg.advisors["opus"], "SYS", "BUNDLE", "/tmp", 60, access="no_tools"
             )
             self.assertNotIn("ANTHROPIC_API_KEY", c_env)
             self.assertEqual(c_env.get("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"), "1")
             self.assertEqual(c_env.get("ADVISE_DEPTH"), "1")
             tools_idx = c_argv.index("--tools")
-            self.assertEqual(c_argv[tools_idx + 1], "", "no_tools=True must pass empty --tools '' to avoid repo-crawl cost")
+            self.assertEqual(c_argv[tools_idx + 1], "", "no_tools must pass empty --tools '' to avoid repo-crawl cost")
 
-            a_argv, _, a_env = build_headless_command(
-                self.cfg.advisors["carbon"], "SYS", "BUNDLE", "/tmp", 60, no_tools=True
+            a_argv, _, a_env = get_adapter("agy").build_command(
+                self.cfg.advisors["gemini"], "SYS", "BUNDLE", "/tmp", 60, access="no_tools"
             )
             self.assertNotIn("--mode", a_argv)
             p_idx = a_argv.index("-p")
@@ -232,7 +280,7 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
             old_path = os.environ.get("PATH", "")
             os.environ["PATH"] = f"{tmp}:{old_path}"
             try:
-                res = run_headless_advisor(self.cfg.advisors["fable"], "SYS", "BUNDLE", tmp, timeout_s=1)
+                res = run_advisor(self.cfg.advisors["opus"], "SYS", "BUNDLE", tmp, timeout_s=1)
             finally:
                 os.environ["PATH"] = old_path
 
@@ -244,7 +292,8 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
                 os.kill(grandchild_pid, 0)
 
     def test_rolling_budget_accounting_tracks_5h_and_1h_caps_across_aliases(self) -> None:
-        # Oracle: SPEC.md Section 3 & 5.1 (rolling 1h global cap + 5h backend cap shared across carbon/gemini aliases).
+        # Oracle: SPEC.md Section 3 & 5.1 (rolling 1h global cap + 5h backend cap shared across aliased profiles).
+        cfg = parse_config(ALIAS_AND_CROSS_MODEL_TOML)
         with tempfile.TemporaryDirectory() as tmp:
             sdir = Path(tmp)
             now = 1_800_000_000.0
@@ -252,33 +301,30 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
             iso_4h_ago = datetime.fromtimestamp(now - 14400, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             iso_expired = datetime.fromtimestamp(now - 20000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+            ledger = Ledger(sdir)
             for _ in range(5):
-                append_event(
-                    {"kind": "consult", "status": "ok", "at": iso_4h_ago, "advisor": "fable", "runner": "claude", "advisor_model": "fable"},
-                    base_dir=sdir,
+                ledger.append(
+                    {"kind": "consult", "status": "ok", "at": iso_4h_ago, "advisor": "opus", "runner": "claude", "advisor_model": "opus"},
                 )
-            append_event(
-                {"kind": "consult", "status": "ok", "at": iso_recent, "advisor": "fable", "runner": "claude", "advisor_model": "fable"},
-                base_dir=sdir,
+            ledger.append(
+                {"kind": "consult", "status": "ok", "at": iso_recent, "advisor": "opus", "runner": "claude", "advisor_model": "opus"},
             )
             # Expired >5h event must be ignored
-            append_event(
-                {"kind": "consult", "status": "ok", "at": iso_expired, "advisor": "carbon", "runner": "agy", "advisor_model": "gemini-4-carbon-high"},
-                base_dir=sdir,
+            ledger.append(
+                {"kind": "consult", "status": "ok", "at": iso_expired, "advisor": "gemini", "runner": "agy", "advisor_model": "gemini-2.5-pro"},
             )
-            # Calling alias `gemini` counts toward `carbon`'s shared backend pool
-            append_event(
-                {"kind": "consult", "status": "ok", "at": iso_recent, "advisor": "gemini", "runner": "agy", "advisor_model": "gemini-4-carbon-high"},
-                base_dir=sdir,
+            # Calling alias `gemini_alias` counts toward `gemini`'s shared backend pool
+            ledger.append(
+                {"kind": "consult", "status": "ok", "at": iso_recent, "advisor": "gemini_alias", "runner": "agy", "advisor_model": "gemini-2.5-pro"},
             )
 
-            bstat = compute_budget_status(self.cfg, base_dir=sdir, now_epoch=now)
+            bstat = ledger.budget_status(cfg, now_epoch=now)
             self.assertEqual(bstat.calls_1h, 2)
             self.assertFalse(bstat.over_1h)
-            self.assertEqual(bstat.calls_5h["fable"], 6)
-            self.assertIn("fable", bstat.exhausted_advisors)
-            self.assertEqual(bstat.calls_5h["carbon"], 1)
+            self.assertEqual(bstat.calls_5h["opus"], 6)
+            self.assertIn("opus", bstat.exhausted_advisors)
             self.assertEqual(bstat.calls_5h["gemini"], 1)
+            self.assertEqual(bstat.calls_5h["gemini_alias"], 1)
 
 
 class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
@@ -286,9 +332,6 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
         # Oracle: SPEC.md Section 4 (who may run a review without confirmation, and the rows each outcome logs).
         ran, held, auto = ["proposal", "decision", "consult"], ["proposal"], ["consult"]
         codex = {"CODEX_THREAD_ID": "test-session"}
-        # launcher: "prompt" types the command into an interactive shell on a terminal and "prompt < file" also
-        # redirects its input; "sh -c" and "program" start it on a terminal from a non-interactive shell or straight
-        # from this process; "pipe" has no terminal. why: how a held proposal's reason starts; "" when it gives none.
         no_prompt = "not started from an interactive shell prompt"
         cases: list[tuple[str, str, dict[str, str], list[str], list[str], str]] = [
             ("person at a shell prompt", "prompt", {}, [], ran, ""),
@@ -322,29 +365,42 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
                         "CALLS": str(case / "calls"),
                     } | caller_env
                     env["SUMMON_CONFIG_DIR"] = str(root / env["SUMMON_CONFIG_DIR"])
-                    line = shlex.join([BIN_SUMMON, "--json", "review", "--to", "fable", *flags, "Review the plan"])
+                    line = shlex.join([BIN_SUMMON, "--json", "review", "--to", "opus", *flags, "Review the plan"])
                     line += f" > {shlex.quote(str(case / 'out.json'))}"
                     if launcher == "prompt < file":
                         line += " < /dev/null"
                     master, slave = os.openpty()
                     try:
                         if launcher.startswith("prompt"):
+                            proc = subprocess.Popen(
+                                ["sh", "-i"],
+                                cwd=case, env=env, stdin=slave,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True,
+                            )
+                            os.close(slave)
+                            slave = -1
+                            # Wait for interactive sh (macOS bash/readline) to emit its prompt after TCSAFLUSH.
+                            if proc.stderr is not None:
+                                select.select([proc.stderr], [], [], 2.0)
                             os.write(master, f"{line}\nexit\n".encode())
-                            argv = ["sh", "-i"]
+                            _, stderr_out = proc.communicate(timeout=10)
                         else:
                             argv = ["sh", "-c", f"{line}; true" if launcher == "sh -c" else f"exec {line}"]
-                        result = subprocess.run(
-                            argv, cwd=case, env=env, stdin=subprocess.DEVNULL if launcher == "pipe" else slave,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=10,
-                            start_new_session=True,
-                        )
+                            proc = subprocess.run(
+                                argv, cwd=case, env=env, stdin=subprocess.DEVNULL if launcher == "pipe" else slave,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=10,
+                                start_new_session=True,
+                            )
+                            stderr_out = proc.stderr
                     finally:
-                        os.close(slave)
+                        if slave >= 0:
+                            os.close(slave)
                         os.close(master)
 
                     log = case / "events.jsonl"
                     events = [json.loads(row) for row in log.read_text().splitlines()] if log.exists() else []
-                    self.assertEqual([row["kind"] for row in events], want_kinds, result.stderr)
+                    self.assertEqual([row["kind"] for row in events], want_kinds, stderr_out)
                     self.assertEqual((case / "calls").exists(), "consult" in want_kinds)
                     output = json.loads((case / "out.json").read_text())
                     if want_kinds == held:
@@ -362,7 +418,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
                             {proposal["proposal_id"]}, {decision["proposal_id"], consult["proposal_id"]}
                         )
                         again = subprocess.run(
-                            [BIN_SUMMON, "confirm", proposal["proposal_id"]],
+                            [sys.executable, BIN_SUMMON, "confirm", proposal["proposal_id"]],
                             cwd=case, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
                         )
                         self.assertIn("already decided", again.stdout + again.stderr)
@@ -386,7 +442,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             ("fish -c x", False),
             ("fish -cx", False),
             ("fish --command=x", False),
-            (None, False),  # ps fails
+            (None, False),
         ]
         for line, want in cases:
             with self.subTest(parent=line):
@@ -406,7 +462,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
                 encoding="utf-8",
             )
             plan_file = tmp_path / "PLAN.md"
-            plan_file.write_text("# RL Stage 2 Plan\nSwap encoder into frozen backbone.\n", encoding="utf-8")
+            plan_file.write_text("# Stage 2 Plan\nSwap encoder into frozen backbone.\n", encoding="utf-8")
 
             fake_bin = tmp_path / "bin"
             fake_bin.mkdir()
@@ -453,16 +509,16 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
 
             # 1. Default `approval.mode = "propose"` spends 0 tokens and invokes NO binaries.
             prop_run = subprocess.run(
-                [BIN_SUMMON, "--json", "review", "--caller", "agy", "--model-hint", "gemini-4-neon-high", "--topic", "plan", "--plan", str(plan_file), "Check RL plan"],
+                [BIN_SUMMON, "--json", "review", "--caller", "codex", "--topic", "plan", "--plan", str(plan_file), "Check plan"],
                 capture_output=True, text=True, env=env, check=True,
             )
             prop_data = json.loads(prop_run.stdout)
             self.assertEqual(prop_data["status"], "proposal_created")
-            self.assertEqual(prop_data["proposed_advisors"], ["fable", "carbon"])
+            self.assertEqual(prop_data["proposed_advisors"], ["opus", "gemini"])
             self.assertFalse(calls_log.exists(), "propose step must spend 0 tokens and run 0 advisor CLIs")
             prop_id = prop_data["proposal_id"]
 
-            # 2. Confirming as-is runs BOTH fable and carbon IN PARALLEL (barrier-verified) and synthesizes SPLIT verdict.
+            # 2. Confirming as-is runs BOTH opus and gemini IN PARALLEL (barrier-verified) and synthesizes SPLIT verdict.
             conf_run = subprocess.run(
                 [BIN_SUMMON, "--json", "confirm", prop_id],
                 capture_output=True, text=True, env=env, check=True,
@@ -470,14 +526,13 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             conf_data = json.loads(conf_run.stdout)
             self.assertEqual(conf_data["agreement"], "SPLIT")
             self.assertEqual(conf_data["verdict"], "RETHINK")
-            self.assertIn("PANEL VERDICT: RETHINK (agreement: SPLIT — fable=RETHINK, carbon=PROCEED)", conf_data["output"])
+            self.assertIn("PANEL VERDICT: RETHINK (agreement: SPLIT — opus=RETHINK, gemini=PROCEED)", conf_data["output"])
 
             # Duplicate confirm without --force is refused
             dup = subprocess.run([BIN_SUMMON, "confirm", prop_id], capture_output=True, text=True, env=env)
             self.assertEqual(dup.returncode, 2)
 
-            # 3. Create second proposal -> redirect to `--to carbon` -> logs `decision="redirected"`
-            # Update fake agy so single-advisor run doesn't wait on claude barrier
+            # 3. Create second proposal -> redirect to `--to gemini` -> logs `decision="redirected"`
             (fake_bin / "agy").write_text(
                 "#!/bin/sh\nprintf 'VERDICT: PROCEED\\nFINDINGS:\\n- none\\nNEXT: none\\nIGNORE_IF: none\\n'\n",
                 encoding="utf-8",
@@ -485,11 +540,11 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             (fake_bin / "agy").chmod(0o755)
             prop2 = json.loads(
                 subprocess.check_output(
-                    [BIN_SUMMON, "--json", "review", "--caller", "agy", "--model-hint", "gemini-4-neon-high", "--topic", "plan", "--plan", str(plan_file), "Second check"],
+                    [BIN_SUMMON, "--json", "review", "--caller", "codex", "--topic", "plan", "--plan", str(plan_file), "Second check"],
                     text=True, env=env,
                 )
             )
-            subprocess.run([BIN_SUMMON, "confirm", prop2["proposal_id"], "--to", "carbon"], capture_output=True, text=True, env=env, check=True)
+            subprocess.run([BIN_SUMMON, "confirm", prop2["proposal_id"], "--to", "gemini"], capture_output=True, text=True, env=env, check=True)
 
             # 4. Create third proposal -> `summon skip` -> logs `decision="rejected"`
             prop3 = json.loads(
@@ -506,6 +561,11 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             self.assertEqual(decisions[prop2["proposal_id"]], "redirected")
             self.assertEqual(decisions[prop3["proposal_id"]], "rejected")
 
+            panel_consults = [e for e in events if e["kind"] == "consult" and e.get("proposal_id") == prop_id]
+            self.assertEqual(len(panel_consults), 2)
+            self.assertTrue(panel_consults[0]["panel_id"].startswith("pan_"))
+            self.assertEqual(panel_consults[0]["panel_id"], panel_consults[1]["panel_id"])
+
 
 class TurnLedgerAndDirtyRepoBoundaryTests(unittest.TestCase):
     def test_catchup_parser_scopes_edits_to_latest_turn_and_parses_apply_patch(self) -> None:
@@ -513,7 +573,7 @@ class TurnLedgerAndDirtyRepoBoundaryTests(unittest.TestCase):
 ---
 agent: codex
 session: 11111111-2222-3333-4444-555555555555
-model: gpt-6.2-astra
+model: gpt-5.4
 ---
 
 ## 1. user | 2026-11-30 18:00 -08:00
@@ -548,7 +608,7 @@ Patch router.py and run tests
 AssertionError: boom
 """
         facts = parse_catchup_markdown(sample_md)
-        self.assertEqual(facts.caller_model, "gpt-6.2-astra")
+        self.assertEqual(facts.caller_model, "gpt-5.4")
         self.assertEqual(facts.turn_edited_files, ["summon/router.py", "summon/new_helper.py"])
         self.assertNotIn("old_turn.py", facts.turn_edited_files)
         self.assertEqual(facts.tail_consecutive_failures, 1)
@@ -693,11 +753,11 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
             env.pop("ADVISE_DEPTH", None)
 
             r1 = subprocess.run(
-                [BIN_SUMMON, "--json", "route", "--caller", "agy", "Use Hammerspoon to focus Safari"],
+                [BIN_SUMMON, "--json", "route", "--caller", "agy", "Use AppleScript to focus Safari"],
                 capture_output=True, text=True, env=env, check=True,
             )
             r2 = subprocess.run(
-                [BIN_SUMMON, "route", "--caller", "agy", "Use Hammerspoon to focus Safari", "--json"],
+                [BIN_SUMMON, "route", "--caller", "agy", "Use AppleScript to focus Safari", "--json"],
                 capture_output=True, text=True, env=env, check=True,
             )
             self.assertEqual(json.loads(r1.stdout), json.loads(r2.stdout))
@@ -724,10 +784,107 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
                 "ANTIGRAVITY_APP_DATA_DIR": str(fake_app_dir),
             }
             r_iso = subprocess.run(
-                [BIN_SUMMON, "--json", "route", "--caller", "claude", "设计一个跨进程单写者状态机和 launchd 守护机制"],
+                [BIN_SUMMON, "--json", "route", "--caller", "claude", "Polish the README prose and essay tone"],
                 capture_output=True, text=True, env=env_bleed, check=True,
             )
-            self.assertEqual(json.loads(r_iso.stdout)["advisor"], "fable")
+            got_iso = json.loads(r_iso.stdout)
+            self.assertEqual((got_iso["route"], got_iso["advisor"]), ("prose", "gemini"))
+
+    def test_doctor_checks_configured_runners_only_and_fails_missing_runner(self) -> None:
+        # Oracle: doctor checks only runners configured in config.toml and exits 1 when an explicitly configured runner is missing.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "claude").write_text(
+                '#!/bin/sh\nprintf \'{"loggedIn": true, "authMethod": "oauth", "subscriptionType": "max"}\\n\'\n',
+                encoding="utf-8",
+            )
+            (fake_bin / "claude").chmod(0o755)
+
+            cfg_claude_only = tmp_path / "claude_only.toml"
+            cfg_claude_only.write_text(
+                '[defaults]\nadvisors = ["opus"]\n\n[advisors.opus]\nrunner = "claude"\nmodel = "opus"\n',
+                encoding="utf-8",
+            )
+            cfg_missing_agy = tmp_path / "missing_agy.toml"
+            cfg_missing_agy.write_text(
+                '[defaults]\nadvisors = ["gemini"]\n\n[advisors.gemini]\nrunner = "agy"\nmodel = "gemini-2.5-pro"\n',
+                encoding="utf-8",
+            )
+
+            env = {
+                "HOME": str(tmp_path),
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "SUMMON_CONFIG_DIR": str(tmp_path / "empty_cfg"),
+                "SUMMON_STATE_DIR": str(tmp_path / "state"),
+            }
+
+            ok_run = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "--config", str(cfg_claude_only), "doctor"],
+                capture_output=True, text=True, env=env,
+            )
+            ok_data = json.loads(ok_run.stdout)
+            check_names = {c["check"] for c in ok_data["checks"]}
+            self.assertEqual(ok_run.returncode, 0, f"expected exit 0 for healthy claude-only config: {ok_data}")
+            self.assertTrue(ok_data["ok"])
+            self.assertIn("claude_auth", check_names)
+            self.assertNotIn("codex_bin", check_names)
+            self.assertNotIn("agy_bin", check_names)
+            catchup_check = next(c for c in ok_data["checks"] if c["check"] == "catchup_bin")
+            self.assertTrue(catchup_check["ok"])
+
+            fail_run = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "--config", str(cfg_missing_agy), "doctor"],
+                capture_output=True, text=True, env=env,
+            )
+            fail_data = json.loads(fail_run.stdout)
+            self.assertEqual(fail_run.returncode, 1, f"expected exit 1 when configured agy is missing: {fail_data}")
+            self.assertFalse(fail_data["ok"])
+            agy_check = next(c for c in fail_data["checks"] if c["check"] == "agy_bin")
+            self.assertFalse(agy_check["ok"])
+
+    def test_stop_hook_enforces_hourly_budget_cap_fail_open(self) -> None:
+        # Oracle: DESIGN.md Cost Discipline & Invariant 4 (Stop hook honors budget.max_calls_per_hour and fails open).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            state_dir = tmp_path / "state"
+            tp = self._write_unverified_edit_transcript(tmp_path)
+            calls_log = tmp_path / "calls.log"
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "claude").write_text(
+                f"#!/bin/sh\necho called >> {str(calls_log)!r}\nprintf 'VERDICT: RETHINK\\n'\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "claude").chmod(0o755)
+
+            capped_cfg = replace(self.cfg, budget=replace(self.cfg.budget, max_calls_per_hour=1))
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            Ledger(state_dir).append(
+                {"kind": "consult", "status": "ok", "at": now_iso, "advisor": "opus", "runner": "claude", "advisor_model": "opus"}
+            )
+
+            codex_in = json.dumps({
+                "session_id": "sess-budget-1",
+                "turn_id": "turn-budget-1",
+                "transcript_path": str(tp),
+                "cwd": tmp,
+                "stop_hook_active": False,
+                "last_assistant_message": "Done.",
+            })
+            old_path = os.environ.get("PATH", "")
+            saved_depth = os.environ.pop("ADVISE_DEPTH", None)
+            os.environ["PATH"] = f"{fake_bin}:{old_path}"
+            try:
+                out, code = handle_stop_hook(codex_in, capped_cfg, sdir=state_dir, catchup_bin="/nonexistent")
+            finally:
+                os.environ["PATH"] = old_path
+                if saved_depth is not None:
+                    os.environ["ADVISE_DEPTH"] = saved_depth
+
+            self.assertEqual((out, code), ("", 0))
+            self.assertFalse(calls_log.exists(), "Stop hook must not invoke advisor when 1h budget cap is exhausted")
 
 
 if __name__ == "__main__":

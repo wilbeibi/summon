@@ -17,7 +17,7 @@ DEFAULT_CONFIG_TOML = """\
 version = 1
 
 [defaults]
-advisors = ["fable", "carbon", "codex"]
+advisors = ["opus", "codex", "gemini"]
 timeout_seconds = 90
 
 [approval]
@@ -39,24 +39,6 @@ review_unverified_edits = true
 review_tail_failures = true
 timeout_seconds = 75
 
-[advisors.codex]
-runner = "codex"
-model = "gpt-6.2-astra"
-effort = "high"
-skip_callers = ["codex"]
-skip_models = []
-timeout_seconds = 90
-max_calls_per_5h = 15
-
-[advisors.fable]
-runner = "claude"
-model = "fable"
-effort = "high"
-skip_callers = []
-skip_models = ["*fable*"]
-timeout_seconds = 90
-max_calls_per_5h = 6
-
 [advisors.opus]
 runner = "claude"
 model = "opus"
@@ -66,46 +48,46 @@ skip_models = ["*opus*"]
 timeout_seconds = 90
 max_calls_per_5h = 10
 
-[advisors.carbon]
-runner = "agy"
-model = "gemini-4-carbon-high"
+[advisors.codex]
+runner = "codex"
+model = "gpt-5.4"
 effort = "high"
-skip_callers = []
-skip_models = ["*carbon*"]
-timeout_seconds = 240
+skip_callers = ["codex"]
+skip_models = []
+timeout_seconds = 90
 max_calls_per_5h = 15
 
 [advisors.gemini]
 runner = "agy"
-model = "gemini-4-carbon-high"
+model = "gemini-2.5-pro"
 effort = "high"
-skip_callers = []
-skip_models = ["*carbon*"]
-timeout_seconds = 240
+skip_callers = ["agy"]
+skip_models = ["*gemini-2.5-pro*"]
+timeout_seconds = 180
 max_calls_per_5h = 15
 
 [[routes]]
 name = "plan"
-aliases = ["experiment", "exp", "proposal", "ablation", "research", "prd", "requirements"]
-description = "Upfront product/system requirements, architecture plans, ML/RL experiment design, ablations, and eval methodology (Fable + Carbon panel)"
+aliases = ["experiment", "exp", "proposal", "ablation", "research", "prd", "requirements", "rfc"]
+description = "Upfront architecture plans, RFCs/PRDs, experiment design, ablations, and eval methodology (parallel panel)"
 callers = []
-advisors = ["fable", "carbon", "codex"]
+advisors = ["opus", "codex", "gemini"]
 fanout = 2
 tools = []
-paths = ["**/PLAN.md", "**/implementation_plan.md", "**/rl_learn/**", "~/Vault/Meta-Obsidian/**", "~/Vault/Daytona/**", "**/*需求*.md", "**/*方案*.md"]
-keywords = ["experiment", "ablation", "curriculum", "hypothesis", "plan review", "tradeoff", "prd", "实验设计", "方案评审", "对照实验", "需求文档", "需求评审", "取舍"]
-focus = "Challenge problem framing, single-writer state ownership, propose higher-leverage experimental controls or simpler mechanisms, and name concrete falsifiable checks before implementation begins."
+paths = ["**/PLAN.md", "**/implementation_plan.md", "**/RFC*.md", "**/PRD*.md"]
+keywords = ["experiment", "ablation", "hypothesis", "plan review", "tradeoff", "prd", "rfc"]
+focus = "Challenge problem framing, single-writer state ownership, propose simpler mechanisms or stronger controls, and name concrete falsifiable checks before implementation begins."
 
 [[routes]]
 name = "computer-use"
 aliases = ["cua", "gui", "browser", "ui-automation"]
-description = "GUI desktop control, browser automation, Hammerspoon, AppleScript, screenshots, mouse/keyboard actions"
+description = "GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
 callers = ["agy", "claude"]
-advisors = ["codex", "carbon"]
+advisors = ["codex", "gemini"]
 fanout = 1
-tools = ["*computer*", "*browser*", "*playwright*", "*playwriter*", "*screencapture*", "*peekaboo*"]
-paths = ["**/.hammerspoon/**", "**/browser*"]
-keywords = ["computer use", "computer-use", "hammerspoon", "osascript", "applescript", "cliclick", "agent-browser", "playwriter", "screenshot"]
+tools = ["*computer*", "*browser*", "*playwright*", "*screencapture*"]
+paths = ["**/browser*", "**/e2e/**"]
+keywords = ["computer use", "computer-use", "playwright", "osascript", "applescript", "screenshot", "ui automation"]
 focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."
 
 [[routes]]
@@ -113,24 +95,24 @@ name = "infra"
 aliases = ["systems", "arch", "architecture", "design"]
 description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
 callers = []
-advisors = ["fable", "codex", "carbon"]
+advisors = ["opus", "codex", "gemini"]
 fanout = 1
 tools = []
 paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
-keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "tailscale", "cloudflare", "concurrency", "race condition", "rollout", "架构", "系统设计", "状态机"]
+keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "concurrency", "race condition", "rollout"]
 focus = "Check layer ownership, single-writer invariants, state-machine exits (failures/timeouts/crashes), idempotent rerun convergence, and rollout compatibility."
 
 [[routes]]
 name = "prose"
-aliases = ["writing", "docs", "copy", "text", "zh", "en"]
-description = "Prose writing, essays, blog posts, Obsidian notes, documentation clarity, wording, translation, and tone polish"
+aliases = ["writing", "docs", "copy", "text"]
+description = "Prose writing, essays, blog posts, documentation clarity, wording, and tone polish"
 callers = []
-advisors = ["carbon", "opus", "fable"]
+advisors = ["gemini", "opus", "codex"]
 fanout = 1
 tools = []
-paths = ["~/Vault/**", "**/*blog*/**", "**/README.md", "**/docs/**/*.md"]
-keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite", "润色", "行文", "措辞", "文章", "博客", "文风", "改写", "翻译"]
-focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and AI cliches without flattening the author's voice."
+paths = ["**/README.md", "**/docs/**/*.md", "**/blog/**"]
+keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite"]
+focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."
 """
 
 
