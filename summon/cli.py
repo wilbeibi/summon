@@ -608,28 +608,26 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
         }
         append_event(prop_row)
     if should_propose:
+        held_reason = "" if ns.propose else held
         cost_mode = "single-pass (--no-tools)" if no_tools else "read-only repo tools"
         targets_str = ", ".join(
             f"{s.advisor_id} ({s.runner}:{s.model}, {bstat.calls_5h.get(s.advisor_id, 0)}/{s.max_calls_per_5h} used in 5h)"
             for s in decision.advisors
         )
         if g["json"]:
-            print(
-                json.dumps(
-                    {
-                        "status": "proposal_created",
-                        "proposal_id": prop_id,
-                        "route": decision.route_name,
-                        "matched_by": decision.matched_by,
-                        "proposed_advisors": list(decision.advisor_ids),
-                        "cost_mode": cost_mode,
-                        "confirm_cmd": f"summon confirm {prop_id}",
-                        "skip_cmd": f"summon skip {prop_id}",
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+            payload = {
+                "status": "proposal_created",
+                "proposal_id": prop_id,
+                "route": decision.route_name,
+                "matched_by": decision.matched_by,
+                "proposed_advisors": list(decision.advisor_ids),
+                "cost_mode": cost_mode,
+                "confirm_cmd": f"summon confirm {prop_id}",
+                "skip_cmd": f"summon skip {prop_id}",
+            }
+            if held_reason:
+                payload["held"] = held_reason
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             print(f"[summon proposal {prop_id}] APPROVAL REQUIRED (0 tokens spent)")
             print(f"  route:    {decision.route_name} ({decision.matched_by})")
@@ -637,8 +635,8 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config) -> int:
             print(f"  cost:     {cost_mode}" + (f", plan={plan_path_str}" if plan_path_str else ""))
             if question:
                 print(f"  reason:   {question[:180]}")
-            if held and not ns.propose:
-                print(f"  held:     {held}")
+            if held_reason:
+                print(f"  held:     {held_reason}")
             print("Ask the user to confirm before running:")
             print(f"  Approve as-is:    summon confirm {prop_id}")
             print(f"  Change advisor:   summon confirm {prop_id} --to <advisor[,advisor2]>")
