@@ -296,7 +296,7 @@ def synthesize_panel_output(
             panel_id=pid,
             verdict=single.verdict,
             agreement="SINGLE" if single.status == "ok" else "ERROR",
-            formatted_output=single.raw_output,
+            formatted_output=single.raw_output if single.status == "ok" else (single.error_message or single.status),
             results=(single,),
             duration_ms=elapsed_ms,
         )

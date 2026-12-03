@@ -886,6 +886,30 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
             self.assertEqual((out, code), ("", 0))
             self.assertFalse(calls_log.exists(), "Stop hook must not invoke advisor when 1h budget cap is exhausted")
 
+    def test_single_advisor_timeout_reports_reason_not_auth(self) -> None:
+        # Regression: a lone advisor timing out printed "summon error: . Run `summon doctor`..." (empty reason).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "claude").write_text("#!/bin/sh\nsleep 5\n", encoding="utf-8")
+            (fake_bin / "claude").chmod(0o755)
+            cfg = tmp_path / "cfg.toml"
+            cfg.write_text('[defaults]\nadvisors = ["opus"]\n\n[advisors.opus]\nrunner = "claude"\nmodel = "opus"\n', encoding="utf-8")
+            env = {
+                "HOME": str(tmp_path),
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "SUMMON_CONFIG_DIR": str(tmp_path / "empty_cfg"),
+                "SUMMON_STATE_DIR": str(tmp_path / "state"),
+            }
+            run = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--config", str(cfg), "review", "-y", "--to", "opus", "--timeout", "1", "check"],
+                capture_output=True, text=True, env=env, cwd=tmp,
+            )
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn("timed out", run.stderr)
+            self.assertNotIn("summon doctor", run.stderr)
+
     def test_stop_hook_records_one_gate_row_per_evaluated_turn(self) -> None:
         # Oracle: DESIGN.md Section 4 (every evaluated Stop turn leaves one kind="gate" row, reviewed or not,
         # so trigger thresholds can be tuned against the turns that were skipped; a disabled gate only logs).

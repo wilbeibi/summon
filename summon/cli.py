@@ -232,7 +232,8 @@ def _print_panel_result(panel: PanelResult, decision: RouteDecision, g: dict[str
         return 1 if all_failed else 0
 
     if all_failed:
-        _eprint(f"summon error: {panel.formatted_output}. Run `summon doctor` to check CLI auth.", quiet=False)
+        hint = "" if all(r.status == "timeout" for r in panel.results) else " Run `summon doctor` to check CLI auth."
+        _eprint(f"summon error: {panel.formatted_output}.{hint}", quiet=False)
         return 1
 
     if not g["plain"]:
