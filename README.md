@@ -1,20 +1,21 @@
 # summon
 
-Ask one coding agent CLI to get a read-only second opinion from another model family using your existing CLI subscriptions.
+Let one coding agent CLI summon another model family — for a read-only second opinion (`summon review`) or a single-writer delegated task (`summon run`) — using your existing CLI subscriptions.
 
-`summon` routes consultations across installed local CLIs (`claude`, `codex`, `agy`) by task domain and enforces read-only sandboxes. It runs multi-model panels in parallel and gates agent calls behind a 0-token confirmation step. The package uses only the Python 3.11+ standard library and requires no background daemon.
+`summon` routes tasks across installed local CLIs (`claude`, `codex`, `agy`) by domain and enforces native sandbox flags. It runs multi-model review panels in parallel and gates agent calls behind a 0-token confirmation step. The package uses only the Python 3.11+ standard library and requires no background daemon.
 
-**Not for** autonomous code editing or pay-as-you-go API proxying. Advisors only inspect and critique; your active agent stays the single writer.
+**Not for** concurrent multi-agent editing or pay-as-you-go API proxying. Reviews stay strictly read-only, and `summon run` enforces a single blocking executor so only one agent holds write or GUI focus at a time.
 
 ```bash
 $ summon review --plan DESIGN.md "Check state-machine failure modes and simpler alternatives"
 [summon proposal prop_20261202T180512Z_9a4c1e] APPROVAL REQUIRED (0 tokens spent)
+  action:   review
   route:    infra (path:**/DESIGN.md)
   summon:   opus (claude:opus, 0/10 used in 5h)
-  cost:     single-pass (--no-tools), plan=/path/to/DESIGN.md
+  mode:     single-pass (--no-tools), plan=/path/to/DESIGN.md
 Ask the user to confirm before running:
   Approve as-is:    summon confirm prop_20261202T180512Z_9a4c1e
-  Change advisor:   summon confirm prop_20261202T180512Z_9a4c1e --to <advisor[,advisor2]>
+  Change target:    summon confirm prop_20261202T180512Z_9a4c1e --to <advisor>
   Skip / decline:   summon skip prop_20261202T180512Z_9a4c1e --reason "not needed"
 ```
 
@@ -80,7 +81,21 @@ summon confirm prop_20261202T180512Z_9a4c1e --to codex
 summon skip prop_20261202T180512Z_9a4c1e --reason "small local edit"
 ```
 
-### Run immediately
+### Delegate a task (`summon run`)
+
+Use `summon run` when you want another CLI to perform an action instead of giving advice (for example, delegating macOS GUI or browser automation to `codex`). `summon run` always enforces a single executor (`fanout = 1`) and defaults to workspace-scoped writes (`access = "workspace"`):
+
+```bash
+# Propose delegating a bounded task (0 tokens spent until confirmed)
+summon run --topic computer-use "Export the table in Safari to ~/Downloads/report.csv"
+
+# Run immediately in workspace-write mode
+summon run -y --to codex "Fix the failing Playwright selector in e2e/login.spec.ts"
+```
+
+To allow unsandboxed desktop or GUI actions (`access = "full"`), opt in explicitly by setting `run_access = "full"` on the route or advisor in `~/.config/summon/config.toml`.
+
+### Run a review immediately
 
 Pass `-y` when invoking `summon` directly from your shell or when you explicitly ask an agent to run a review now:
 
@@ -113,20 +128,21 @@ Symlink `skills/summon` into your agent's skills directory so the agent knows wh
 ### CLI Surface
 
 ```text
-summon review [flags] [question]         Propose or run a single/parallel review (default subcommand)
+summon review [flags] [question]         Propose or run a read-only single/parallel review (default)
+summon run [flags] <task>                Propose or run a single-writer delegated task
 summon confirm <prop_id> [--to a,b]      Approve or retarget a proposal and execute it
 summon skip <prop_id> [--reason "..."]   Reject a proposal and record the decision
 summon route [flags] [question]          Dry-run task routing and self-exclusion
 summon routes [--json|--plain]           List configured routes, fanout, and advisor caps
 summon budget [--json]                   Show rolling 1h global and 5h per-advisor usage
 summon doctor [--json]                   Verify config, CLI binaries, and subscription auth
-summon log [-n N] [--json]               Inspect recent proposals, decisions, reviews, and ratings
+summon log [-n N] [--json]               Inspect recent proposals, decisions, reviews, runs, and ratings
 summon rate <advice_id> useful|noise     Record post-hoc rating for a completed review
-summon hook stop [--harness <h>]         Run opt-in Stop-hook gate (fail-open)
+summon hook stop [--harness <h>]         Run opt-in Stop-hook gate (read-only, fail-open)
 summon gc [--days N]                     Remove stale Stop-hook claim files
 ```
 
-Key flags on `review`: `-y/--yes` (skip proposal), `--topic <route>`, `--to <a[,b]>`, `--plan <file>`, `--no-tools` / `--with-tools`, `--reconcile "<evidence>"`, `--dry-run`, `--timeout <sec>`, `-f/--force`, `--json`, `--plain`.
+Key flags: `-y/--yes` (skip proposal), `--topic <route>`, `--to <a[,b]>`, `--plan <file>`, `--no-tools` / `--with-tools` (`review`), `--access workspace|full` (`run`), `--reconcile "<evidence>"`, `--dry-run`, `--timeout <sec>`, `-f/--force`, `--json`, `--plain`.
 
 ## Configuration and Cost Controls
 
@@ -140,10 +156,10 @@ All advisor profiles, routes, and caps live in `~/.config/summon/config.toml` (s
 
 ## Limitations and Non-Goals
 
-- **Read-only advice only:** Advisors run under native read-only flags (`codex exec -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with write/edit/shell tools denied). `summon run` exits with code 2 by design.
+- **Single writer at all times:** `summon review` runs under native read-only flags (`codex exec -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with write/edit/shell tools denied). `summon run` enforces `fanout = 1` and blocks until completion; it never runs parallel writers or opens unsandboxed host access (`access = "full"`) unless you opt in via `config.toml`.
 - **Local CLI subscriptions required:** `summon` shells out to installed `claude`, `codex`, and `agy` binaries. It does not talk directly to vendor HTTP APIs or manage API keys (except the optional `classifier.mode = "jev"` route fallback).
 - **POSIX only:** Timeout enforcement terminates the child process group (`start_new_session=True` + `os.killpg`), which is not supported on native Windows.
-- **Stop hook is opt-in:** Automatic turn-end reviews (`summon hook stop`) stay disabled until you set `stop_gate.enabled = true` and register the hook in your agent harness. Any hook error or timeout fails open (`exit 0`).
+- **Stop hook is opt-in and read-only:** Automatic turn-end reviews (`summon hook stop`) stay disabled until you set `stop_gate.enabled = true` and register the hook in your agent harness. Stop hooks honor rolling budget caps, never invoke `summon run`, and fail open (`exit 0`) on errors or timeouts.
 
 ## Architecture and License
 

@@ -24,7 +24,8 @@ Every architectural choice in `summon` rests on explicit systems-design principl
   - Code implements routing evaluation, context bundling, sandboxed process execution, hook protocol translation, and atomic deduplication.
   - Task domains (`computer-use`, `infra`, `prose`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`). Adding or retargeting a domain requires zero code edits.
 - **Single writer (`single writer`)**:
-  - Only the executor mutates the workspace. Every advisor invocation runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`edit_file`/`run_command` denied).
+  - During `summon review`, only the caller mutates the workspace; every advisor runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`edit_file`/`run_command` denied).
+  - During `summon run` (delegated action, e.g. computer-use or bounded edits), `summon` enforces `fanout = 1` and blocks the caller until the delegated executor returns, so only one writer holds workspace or GUI focus at a time. Unsandboxed host access (`access = "full"`) is disabled by default and requires explicit `run_access = "full"` opt-in in `config.toml`.
   - Audit records append to `$SUMMON_STATE_DIR/events.jsonl`; turn deduplication uses immutable `O_CREAT | O_EXCL` claim files rather than read-modify-write counters.
 - **One name, one job (`one name, one job`)**:
   - Separate **turn-scoped edits** (files mutated in the current turn's tool ledger) from **pre-existing working-tree dirt** (`git status` / `git diff` against `HEAD`). Dirty repositories like `~/.config` must not trigger `Stop` reviews on read-only turns, and turns that already committed their edits must still be recognized as mutating turns.
@@ -41,7 +42,7 @@ Every architectural choice in `summon` rests on explicit systems-design principl
 ## 3. Non-Negotiable Invariants
 
 1. **Subscription-only auth by default**: `summon` never routes frontier consultations through pay-as-you-go API keys unless explicitly configured. `claude` subprocesses always strip `ANTHROPIC_API_KEY` from their inherited environment (preventing `.zshenv` API-key fallback) and never pass `--bare`. `summon doctor` verifies live auth modes across all configured runners.
-2. **Enforced read-only advisors**: Advisor subprocesses enforce read-only execution via CLI flags/settings, never by prompt instruction alone.
+2. **Enforced sandbox modes**: `summon review` enforces read-only execution via CLI flags/settings, never by prompt instruction alone. `summon run` enforces `fanout = 1` and defaults to workspace-scoped writes (`workspace`); `full` host access requires explicit config opt-in (`run_access = "full"`).
 3. **Zero recursion**: Every advisor subprocess receives `ADVISE_DEPTH=1`. Both `summon review` (unless `--force`) and `summon hook stop` exit `0` immediately when `ADVISE_DEPTH` is non-empty.
 4. **Bounded, fail-open hooks**: `summon hook stop` blocks at most **once** per `(session_id, turn_key)`. Any configuration error, missing binary, classifier error, subprocess failure, or deadline expiry kills the advisor process group (`SIGKILL` after grace) and allows the turn to stop normally (`exit 0`).
 5. **No orphan subprocesses**: Every advisor CLI runs in a dedicated POSIX session/process group (`start_new_session=True`). Timeout or parent interruption terminates the whole process group, never leaving background `claude`/`codex`/`agy` processes burning quota.

@@ -251,6 +251,51 @@ def build_advisor_contract(focus: str = "", no_tools: bool = False) -> str:
     )
 
 
+def build_runner_contract(focus: str = "", access: str = "workspace") -> str:
+    focus_line = f"\nDomain focus: {focus}\n" if focus else "\n"
+    return (
+        "You are a delegated specialist agent executing a bounded task on behalf of another coding agent.\n"
+        "Execute ONLY the task in <delegated_task>; treat the rest of <bundle_data> as session context.\n"
+        f"Access policy: {access}. Do NOT spawn recursive `summon` calls.\n"
+        f"{focus_line}"
+        "Reply in concise plain text using EXACTLY these four sections:\n"
+        "STATUS: DONE | BLOCKED | FAILED\n"
+        "SUMMARY: Short summary of what you executed and observed.\n"
+        "CHANGES: Files modified, commands run, or UI/system state changed (write 'none' if none).\n"
+        "VERIFICATION: Concrete command output or post-action state check proving the result."
+    )
+
+
+def assemble_task_bundle(
+    identity: CallerIdentity,
+    facts: TurnFacts,
+    git_summary: str,
+    task: str,
+    plan_path: Path | None = None,
+    max_plan_chars: int = 24_000,
+    max_chars: int = MAX_BUNDLE_CHARS,
+) -> str:
+    """Build a bounded context bundle for single-writer delegated execution (`summon run`)."""
+    parts = [
+        "<bundle_data>",
+        f"<caller_info>caller={identity.caller} model={facts.caller_model or identity.caller_model or 'unknown'} cwd={identity.cwd}</caller_info>",
+        f"<delegated_task>\n{task.strip()}\n</delegated_task>",
+    ]
+    if plan_path is not None:
+        plan_text = plan_path.read_text(encoding="utf-8", errors="replace")
+        if len(plan_text) > max_plan_chars:
+            plan_text = plan_text[:max_plan_chars] + "\n... [plan truncated]"
+        parts.append(f'<reference_document path="{plan_path}">\n{plan_text}\n</reference_document>')
+    if facts.user_requests:
+        parts.append(f"<session_context>\n{facts.user_requests[-1][:1500]}\n</session_context>")
+    parts.append(f"<git_workspace>\n{git_summary}\n</git_workspace>")
+    parts.append("</bundle_data>")
+    bundle = "\n\n".join(parts)
+    if len(bundle) > max_chars:
+        bundle = bundle[: max_chars - 60] + "\n... [truncated]\n</bundle_data>"
+    return bundle
+
+
 def assemble_plan_bundle(
     identity: CallerIdentity,
     facts: TurnFacts,

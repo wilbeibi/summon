@@ -12,6 +12,7 @@ VALID_RUNNERS = frozenset({"codex", "claude", "agy"})
 VALID_CLASSIFIER_MODES = frozenset({"off", "jev"})
 VALID_APPROVAL_MODES = frozenset({"propose", "auto"})
 VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+VALID_RUN_ACCESS = frozenset({"workspace", "full"})
 
 DEFAULT_CONFIG_TOML = """\
 version = 1
@@ -130,6 +131,7 @@ class AdvisorSpec:
     skip_models: tuple[str, ...] = ()
     timeout_seconds: int = 90
     max_calls_per_5h: int = 15
+    run_access: str = "workspace"
 
 
 @dataclass(frozen=True)
@@ -144,6 +146,7 @@ class RouteSpec:
     paths: tuple[str, ...] = ()
     keywords: tuple[str, ...] = ()
     focus: str = ""
+    run_access: str = ""
 
 
 @dataclass(frozen=True)
@@ -264,6 +267,10 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
         max_5h = int(spec.get("max_calls_per_5h", 15))
         if max_5h <= 0:
             raise ConfigError(f"advisors.{adv_id}.max_calls_per_5h must be positive.")
+        adv_run_access = str(spec.get("run_access", "workspace")).strip().lower()
+        if adv_run_access not in VALID_RUN_ACCESS:
+            allowed = ", ".join(sorted(VALID_RUN_ACCESS))
+            raise ConfigError(f"advisors.{adv_id}.run_access={adv_run_access!r} is invalid. Expected one of: {allowed}.")
         advisors[adv_id] = AdvisorSpec(
             advisor_id=adv_id,
             runner=runner,
@@ -273,6 +280,7 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
             skip_models=_str_tuple(spec.get("skip_models"), f"advisors.{adv_id}.skip_models"),
             timeout_seconds=timeout_s,
             max_calls_per_5h=max_5h,
+            run_access=adv_run_access,
         )
 
     default_advisors = _str_tuple(defaults_tbl.get("advisors"), "defaults.advisors")
@@ -328,6 +336,10 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
                 known = ", ".join(sorted(advisors))
                 raise ConfigError(f"routes[{name}].advisors references unknown advisor {adv_id!r}. Known: {known}.")
         fanout = max(1, int(r.get("fanout", 1)))
+        route_run_access = str(r.get("run_access", "")).strip().lower()
+        if route_run_access and route_run_access not in VALID_RUN_ACCESS:
+            allowed = ", ".join(sorted(VALID_RUN_ACCESS))
+            raise ConfigError(f"routes[{name}].run_access={route_run_access!r} is invalid. Expected one of: {allowed}.")
         routes.append(
             RouteSpec(
                 name=name,
@@ -340,6 +352,7 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
                 paths=_str_tuple(r.get("paths"), f"routes[{name}].paths"),
                 keywords=_str_tuple(r.get("keywords"), f"routes[{name}].keywords"),
                 focus=str(r.get("focus", "")).strip(),
+                run_access=route_run_access,
             )
         )
 

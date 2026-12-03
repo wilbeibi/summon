@@ -21,6 +21,9 @@ from .bundle import (
 from .config import AdvisorSpec
 
 
+VALID_ACCESS_MODES = frozenset({"no_tools", "readonly", "workspace", "full"})
+
+
 @dataclass(frozen=True)
 class DoctorCheck:
     check: str
@@ -192,20 +195,24 @@ class ClaudeAdapter(HarnessAdapter):
         access: str = "readonly",
         output_file: str | None = None,
     ) -> tuple[list[str], str | None, dict[str, str]]:
-        tools_arg = "" if access == "no_tools" else "Read,Grep,Glob"
+        if access not in VALID_ACCESS_MODES:
+            raise ValueError(f"unsupported access mode: {access!r}")
         argv = [
             self.find_bin(),
             "-p",
             "--model", advisor.model,
             "--effort", advisor.effort,
-            "--tools", tools_arg,
-            "--strict-mcp-config",
             "--no-session-persistence",
             "--disable-slash-commands",
-            "--setting-sources", "",
-            "--system-prompt", contract,
-            bundle,
         ]
+        if access in ("no_tools", "readonly"):
+            tools_arg = "" if access == "no_tools" else "Read,Grep,Glob"
+            argv.extend(["--tools", tools_arg, "--strict-mcp-config", "--setting-sources", ""])
+        elif access == "workspace":
+            argv.extend(["--permission-mode", "acceptEdits"])
+        else:
+            argv.extend(["--permission-mode", "bypassPermissions"])
+        argv.extend(["--system-prompt", contract, bundle])
         return argv, None, child_env(strip_anthropic_key=True)
 
     def detect_caller(self, cwd: str, claude_sessions_dir: Path | None = None) -> CallerIdentity | None:
@@ -241,7 +248,8 @@ class ClaudeAdapter(HarnessAdapter):
     def parse_transcript_records(self, records: list[dict[str, Any]]) -> TurnFacts:
         facts = TurnFacts()
         for rec in records:
-            msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
+            message = rec.get("message")
+            msg = message if isinstance(message, dict) else rec
             role = str(msg.get("role") or rec.get("type") or "")
             content = msg.get("content")
             if role == "user" and not rec.get("isMeta"):
@@ -319,11 +327,19 @@ class CodexAdapter(HarnessAdapter):
         access: str = "readonly",
         output_file: str | None = None,
     ) -> tuple[list[str], str | None, dict[str, str]]:
+        if access not in VALID_ACCESS_MODES:
+            raise ValueError(f"unsupported access mode: {access!r}")
+        sandbox_map = {
+            "no_tools": "read-only",
+            "readonly": "read-only",
+            "workspace": "workspace-write",
+            "full": "danger-full-access",
+        }
         codex_effort = advisor.effort if advisor.effort in ("low", "medium", "high", "xhigh") else "high"
         argv = [
             self.find_bin(),
             "exec",
-            "-s", "read-only",
+            "-s", sandbox_map[access],
             "--ephemeral",
             "--skip-git-repo-check",
             "-c", f'model_reasoning_effort="{codex_effort}"',
@@ -384,20 +400,24 @@ class AgyAdapter(HarnessAdapter):
         access: str = "readonly",
         output_file: str | None = None,
     ) -> tuple[list[str], str | None, dict[str, str]]:
-        denied = ["write_file", "edit_file", "run_command"]
-        if access == "no_tools":
-            denied.extend(["read_file", "view_file", "grep_search", "find_by_name", "list_dir"])
-        deny_settings = json.dumps({"permissions": {"deny": denied}})
-        argv = [
-            self.find_bin(),
-            "--sandbox",
-            "--disable-slash-commands",
-            "--settings", deny_settings,
+        if access not in VALID_ACCESS_MODES:
+            raise ValueError(f"unsupported access mode: {access!r}")
+        argv = [self.find_bin(), "--disable-slash-commands"]
+        if access in ("no_tools", "readonly"):
+            denied = ["write_file", "edit_file", "run_command"]
+            if access == "no_tools":
+                denied.extend(["read_file", "view_file", "grep_search", "find_by_name", "list_dir"])
+            argv.extend(["--sandbox", "--settings", json.dumps({"permissions": {"deny": denied}})])
+        elif access == "workspace":
+            argv.extend(["--sandbox", "--mode", "accept-edits"])
+        else:
+            argv.append("--dangerously-skip-permissions")
+        argv.extend([
             "--model", advisor.model,
             "--effort", advisor.effort,
             "--print-timeout", f"{max(5, timeout_s)}s",
             "-p", f"{contract}\n\n{bundle}",
-        ]
+        ])
         return argv, None, child_env()
 
     def detect_caller(self, cwd: str, claude_sessions_dir: Path | None = None) -> CallerIdentity | None:
