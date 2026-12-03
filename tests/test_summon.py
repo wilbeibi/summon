@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -22,6 +23,7 @@ if str(ROOT) not in sys.path:
 from summon.bundle import (  # noqa: E402
     collect_git_summary,
     detect_caller_from_env,
+    parent_is_interactive_shell,
     parse_catchup_markdown,
 )
 from summon.config import ConfigError, load_config, parse_config  # noqa: E402
@@ -286,20 +288,21 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
         codex = {"CODEX_THREAD_ID": "test-session"}
         # launcher: "prompt" types the command into an interactive shell on a terminal and "prompt < file" also
         # redirects its input; "sh -c" and "program" start it on a terminal from a non-interactive shell or straight
-        # from this process; "pipe" has no terminal.
-        cases: list[tuple[str, str, dict[str, str], list[str], list[str]]] = [
-            ("person at a shell prompt", "prompt", {}, [], ran),
-            ("person asks for a proposal", "prompt", {}, ["--propose"], held),
-            ("program on a terminal", "program", {}, [], held),
-            ("sh -c on a terminal", "sh -c", {}, [], held),
-            ("person redirects input", "prompt < file", {}, [], held),
-            ("person names an agent caller", "prompt", {}, ["--caller", "codex"], held),
-            ("no terminal", "pipe", {}, [], held),
-            ("Codex at a shell prompt", "prompt", codex, [], held),
-            ("Claude at a shell prompt without session metadata", "prompt", {"CLAUDECODE": "1"}, [], held),
-            ("Codex overrides the routing caller", "prompt", codex, ["--caller", "human"], held),
-            ("agent passes -y for the user", "pipe", codex, ["-y"], ran),
-            ("approval.mode auto", "pipe", {"SUMMON_CONFIG_DIR": "auto"}, [], auto),
+        # from this process; "pipe" has no terminal. why: how a held proposal's reason starts; "" when it gives none.
+        no_prompt = "not started from an interactive shell prompt"
+        cases: list[tuple[str, str, dict[str, str], list[str], list[str], str]] = [
+            ("person at a shell prompt", "prompt", {}, [], ran, ""),
+            ("person asks for a proposal", "prompt", {}, ["--propose"], held, ""),
+            ("program on a terminal", "program", {}, [], held, no_prompt),
+            ("sh -c on a terminal", "sh -c", {}, [], held, no_prompt),
+            ("person redirects input", "prompt < file", {}, [], held, "stdin is not a terminal"),
+            ("person names an agent caller", "prompt", {}, ["--caller", "codex"], held, "--caller codex"),
+            ("no terminal", "pipe", {}, [], held, "stdin is not a terminal"),
+            ("Codex at a shell prompt", "prompt", codex, [], held, "called from codex"),
+            ("Claude at a shell prompt without session metadata", "prompt", {"CLAUDECODE": "1"}, [], held, "called from claude"),
+            ("Codex overrides the routing caller", "prompt", codex, ["--caller", "human"], held, "called from codex"),
+            ("agent passes -y for the user", "pipe", codex, ["-y"], ran, ""),
+            ("approval.mode auto", "pipe", {"SUMMON_CONFIG_DIR": "auto"}, [], auto, ""),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -308,7 +311,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             (root / "auto").mkdir()
             example = (ROOT / "config.example.toml").read_text(encoding="utf-8")
             (root / "auto" / "config.toml").write_text(example.replace('mode = "propose"', 'mode = "auto"'))
-            for label, launcher, caller_env, flags, want_kinds in cases:
+            for label, launcher, caller_env, flags, want_kinds, why in cases:
                 with self.subTest(label=label):
                     case = Path(tempfile.mkdtemp(dir=root))
                     env = {
@@ -346,6 +349,10 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
                     output = json.loads((case / "out.json").read_text())
                     if want_kinds == held:
                         self.assertEqual(output["status"], "proposal_created")
+                        if why:
+                            self.assertEqual(output.get("held", "")[: len(why)], why)
+                        else:
+                            self.assertNotIn("held", output)
                         continue
                     self.assertEqual(output["verdict"], "PROCEED")
                     if want_kinds == ran:
@@ -360,6 +367,32 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
                         )
                         self.assertIn("already decided", again.stdout + again.stderr)
                         self.assertEqual((case / "calls").read_text().count("invoked"), 1)
+
+    def test_parent_process_counts_as_a_shell_prompt_only_without_operands(self) -> None:
+        # Oracle: `ps -o args=` lines of prompt shells seen on Linux (zsh) and macOS (fish), and the shells'
+        # documented ways to run a command string or a script instead of reading a terminal.
+        cases: list[tuple[str | None, bool]] = [
+            ("-zsh", True),
+            ("/usr/bin/zsh", True),
+            ("-fish", True),
+            ("/opt/homebrew/bin/fish -l", True),
+            ("/opt/homebrew/bin/fish -li", True),
+            ("sh -i", True),
+            ("codex", False),
+            ("node", False),
+            ("bash /p/script.sh", False),
+            ("bash -lc x", False),
+            ("zsh -ic x", False),
+            ("fish -c x", False),
+            ("fish -cx", False),
+            ("fish --command=x", False),
+            (None, False),  # ps fails
+        ]
+        for line, want in cases:
+            with self.subTest(parent=line):
+                ps = mock.Mock(return_value=f"{line}\n", side_effect=None if line else subprocess.CalledProcessError(1, "ps"))
+                with mock.patch("subprocess.check_output", ps):
+                    self.assertIs(parent_is_interactive_shell(), want)
 
     def test_propose_confirm_redirect_skip_and_parallel_panel_execution(self) -> None:
         # Oracle: SPEC.md Section 4 & 5.2 (0-token proposal -> redirect/skip training log + parallel SPLIT synthesis).

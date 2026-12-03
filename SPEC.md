@@ -163,7 +163,7 @@ With the default `approval.mode = "propose"`, `summon review` runs immediately i
 - stdin is a terminal;
 - the parent process is an interactive shell, not `sh -c`, a script, or another program.
 
-Every other call gets a proposal that names the missing evidence. A routing override such as `--caller human` cannot authorize an agent call. An agent that types into a persistent interactive shell looks the same as a person and runs immediately. The skill passes `-y` for an explicit user request and `--propose` for an agent suggestion. An explicit `--propose` always requests confirmation.
+Every other call gets a proposal that names the missing evidence, on its `held` line or under the `held` key with `--json`. A routing override such as `--caller human` cannot authorize an agent call. An agent that types into a persistent interactive shell looks the same as a person and runs immediately. The skill passes `-y` for an explicit user request and `--propose` for an agent suggestion. An explicit `--propose` always requests confirmation.
 
 An immediate run appends the `kind="proposal"` row from step 1, a `kind="decision"` row with `decision = "approved"` and `implicit = true`, and the `kind="consult"` row(s), all with the same `proposal_id`. `approval.mode = "auto"` appends only the `kind="consult"` row(s).
 
