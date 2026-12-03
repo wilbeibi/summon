@@ -1,6 +1,6 @@
 ---
 name: summon
-description: Summon configured cross-model CLIs (opus, codex, gemini) for read-only reviews (`summon review`) or single-writer delegated actions (`summon run`, e.g. computer-use via Codex). Run explicit user requests immediately. Ask for approval when suggesting a review or action.
+description: Consult another model for a read-only review or delegate a single-writer task. Propose a review when choosing between approaches before costly work, when evidence contradicts the plan, or when a different fix produces the same failure. Run explicit user requests directly and get approval for agent-initiated calls.
 ---
 
 # summon — Task-Routed Cross-Model Advisor
@@ -11,9 +11,11 @@ When the user invokes this skill or explicitly asks you to consult an advisor, r
 
 `summon` pairs the active coding agent with orthogonal advisors configured in `~/.config/summon/config.toml` (for example `opus`, `codex`, `gemini`).
 
-## Cognitive Moments to Summon an Advisor
+## When to propose a review
 
-Choose a route based on the decision the user is making:
+Gather enough evidence to name the unresolved choice. If a quick local check would settle it, run that check first. Otherwise, propose a review when the answer could change your next action. Include the observation and the decision in the question, for example, “Both fixes pass the unit test, but the same job still fails after restart. What would distinguish a persistence bug from a startup ordering bug?”
+
+Choose the route that fits the task:
 
 1. **Before approach or experiment design crystallizes (`--topic plan`)**:
    After quick orientation (reading files, seeing what exists) and *before* writing code or launching training/evals, summon the parallel panel (`--topic plan` / `--plan <path>`). Use it to stress-test problem framing, controls, and simpler architectures.
