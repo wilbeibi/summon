@@ -81,6 +81,26 @@ def _ancestor_pids(max_hops: int = 12) -> list[int]:
     return pids
 
 
+_SHELL_NAMES = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh"})
+
+
+def parent_is_interactive_shell() -> bool:
+    """True when the parent is a shell reading commands from its terminal, not `sh -c`, a script, or another program."""
+    try:
+        argv = subprocess.check_output(
+            ["ps", "-o", "args=", "-p", str(os.getppid())],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).split()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if not argv or os.path.basename(argv[0].lstrip("-")) not in _SHELL_NAMES:
+        return False
+    # An interactive shell has no operands. `-c` and its command, or a script path, mean something else is driving it.
+    return all(a.startswith("-") and not a.startswith("--command") and (a.startswith("--") or "c" not in a) for a in argv[1:])
+
+
 def detect_caller_from_env(cwd_override: str = "", claude_sessions_dir: Path | None = None) -> CallerIdentity:
     cwd = os.path.abspath(os.path.expanduser(cwd_override)) if cwd_override else os.getcwd()
 

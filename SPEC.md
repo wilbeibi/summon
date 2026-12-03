@@ -157,7 +157,17 @@ focus = "Evaluate argument structure, sentence rhythm, concision, and concrete w
 
 ## 4. Propose-Confirm Training Loop
 
-With the default `approval.mode = "propose"`, a review runs immediately when a human invokes it from an interactive terminal. A routing override such as `--caller human` cannot authorize an agent call. The skill passes `-y` for an explicit user request and `--propose` for an agent suggestion. Other noninteractive calls require confirmation unless the caller supplies `-y`. An explicit `--propose` always requests confirmation.
+With the default `approval.mode = "propose"`, `summon review` runs immediately in two cases: the caller passes `-y`, or a person typed the command at a shell prompt. `summon` accepts that a person typed it only when all of these hold:
+
+- no agent harness is detected, and `--caller` names no agent;
+- stdin is a terminal;
+- the parent process is an interactive shell, not `sh -c`, a script, or another program.
+
+Every other call gets a proposal that names the missing evidence. A routing override such as `--caller human` cannot authorize an agent call. An agent that types into a persistent interactive shell looks the same as a person and runs immediately. The skill passes `-y` for an explicit user request and `--propose` for an agent suggestion. An explicit `--propose` always requests confirmation.
+
+An immediate run appends the `kind="proposal"` row from step 1, a `kind="decision"` row with `decision = "approved"` and `implicit = true`, and the `kind="consult"` row(s), all with the same `proposal_id`. `approval.mode = "auto"` appends only the `kind="consult"` row(s).
+
+When a call gets a proposal:
 
 1. `summon` resolves the route and `selected_advisors`, snapshots turn features (`caller`, `caller_model`, `session_id`, `cwd`, `tools_used`, `turn_edited_files`, `prompt_excerpt`, `question`, `plan_path`, `no_tools`), appends `kind="proposal"` (`proposal_id="prop_<UTC>_<hex>"`) to `events.jsonl`, prints confirmation commands to stdout, and exits `0` with **zero model calls**.
 2. `summon confirm <proposal_id> [--to a,b] [--no-tools] [--timeout S]`:

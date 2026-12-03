@@ -64,7 +64,7 @@ Before enabling silent autonomous escalation, an operator needs labeled data sho
 
 1. With `[approval] mode = "propose"` in `config.toml`, an agent's voluntary `summon` call spends **zero tokens**: it resolves routing, checks rolling quota budgets, appends an immutable `kind="proposal"` row (`prop_...`) carrying turn features to `events.jsonl`, and prints one-line `summon confirm <prop_id>` / `summon skip <prop_id>` commands.
 2. The human confirms (`summon confirm <prop_id>`), redirects (`summon confirm <prop_id> --to carbon`), or rejects (`summon skip <prop_id>`). Confirming or skipping appends an immutable `kind="decision"` row (`approved` | `redirected` | `rejected`). Even if `skip` is omitted, an unconfirmed `proposal` row in a finished session is recognizable without cleanup locks.
-3. Passing `-y` / `--yes` bypasses the proposal step when the human explicitly requested the consultation in their prompt.
+3. Passing `-y` / `--yes` when the human explicitly requested the consultation, or typing `summon review` at a shell prompt, skips the wait for confirmation. `summon` appends the `proposal` row and an `approved` decision marked `implicit`, then consults.
 
 ### Cost and Quota Discipline
 
@@ -82,7 +82,7 @@ Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-
 - **Executor already called `summon` voluntarily in this turn**: Before claiming, `summon hook stop` checks `events.jsonl` for an existing `kind="consult"` with `verdict` in `{PROCEED, ADJUST, RETHINK}` matching `(session_id, turn_key)` (or timestamp after turn start). If found, `Stop` does not nag a second time.
 - **Subagent turns**: Hooks carrying Claude's `agent_id` or mismatching `CODEX_THREAD_ID != session_id` exit `0` without claiming or consulting.
 - **Dirty Git worktree on read-only turn**: `Stop` checks `turn_edited_files` and `turn_failures` from the current turn's transcript entries, ignoring pre-existing `git diff` hunks when the current turn made no edits and had no tail errors.
-- If file contents or command output contradict a finding, the agent may propose one follow-up using `summon review --propose --reconcile "<evidence>"`. The user decides whether to run it.
+- **Empirical conflict between executor and advisor**: If file contents or command output contradict a finding, the agent may propose one follow-up using `summon review --propose --reconcile "<evidence>"`. The user decides whether to run it.
 
 ---
 

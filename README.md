@@ -10,7 +10,7 @@ Task-routed cross-model advisor for coding agents (`agy`, `claude`, `codex`), us
    - `infra`: routes systems/state-machine work to **`fable`** (falling back to `codex`).
    - `prose`: routes writing and documentation polish to **`carbon`** (falling back to `opus`).
 2. **Propose -> Confirm training loop (`approval.mode = "propose"`)**:
-   - Agent summons spend **0 tokens** upfront: `summon` logs a `proposal` with turn features and prints `summon confirm <id>` / `summon skip <id>`. Your one-word confirmation (`y` / `only carbon` / `skip`) logs clean supervised training labels (`approved` / `redirected` / `rejected`) in `~/.local/state/summon/events.jsonl`.
+   - Agent summons spend **0 tokens** upfront: `summon` logs a `proposal` with turn features and prints `summon confirm <id>` / `summon skip <id>`. Your one-word confirmation (`y` / `only carbon` / `skip`) logs clean supervised training labels (`approved` / `redirected` / `rejected`) in `~/.local/state/summon/events.jsonl`. A review that runs immediately (`-y`, or typed at your shell prompt) logs the same proposal with an implicit `approved` decision.
 3. **Strict subscription & quota discipline**:
    - Uses local subscription CLIs (`codex exec`, `claude -p` with `ANTHROPIC_API_KEY` stripped and nested `/advisor` disabled, `agy -p --sandbox`).
    - `--plan <file>` defaults to single-pass `--no-tools` mode (~3-5k input tokens, zero multi-turn repo crawling).
@@ -36,7 +36,7 @@ are absent.
 
 ## Use in an agent
 
-A direct `/summon` or `$summon` request authorizes the review. The skill asks for confirmation when the agent suggests a consultation. In an interactive shell, `summon review "…"` calls the advisor immediately. Use `--propose` to preview the choice. Reviews with piped or redirected input default to a proposal and accept `-y` to run immediately.
+A direct `/summon` or `$summon` request authorizes the review. The skill asks for confirmation when the agent suggests a consultation. Typed at an interactive shell prompt, `summon review "…"` calls the advisor immediately. Use `--propose` to preview the choice. Reviews started any other way (piped or redirected input, a script, `sh -c`, another program) default to a proposal and accept `-y` to run immediately.
 
 Link this checkout's `skills/summon` directory into your agent's skill directory:
 

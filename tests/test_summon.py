@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -280,45 +281,85 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
 
 class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
     def test_review_approval_in_a_terminal_and_from_an_agent(self) -> None:
+        # Oracle: SPEC.md Section 4 (who may run a review without confirmation, and the rows each outcome logs).
+        ran, held, auto = ["proposal", "decision", "consult"], ["proposal"], ["consult"]
+        codex = {"CODEX_THREAD_ID": "test-session"}
+        # launcher: "prompt" types the command into an interactive shell on a terminal and "prompt < file" also
+        # redirects its input; "sh -c" and "program" start it on a terminal from a non-interactive shell or straight
+        # from this process; "pipe" has no terminal.
+        cases: list[tuple[str, str, dict[str, str], list[str], list[str]]] = [
+            ("person at a shell prompt", "prompt", {}, [], ran),
+            ("person asks for a proposal", "prompt", {}, ["--propose"], held),
+            ("program on a terminal", "program", {}, [], held),
+            ("sh -c on a terminal", "sh -c", {}, [], held),
+            ("person redirects input", "prompt < file", {}, [], held),
+            ("person names an agent caller", "prompt", {}, ["--caller", "codex"], held),
+            ("no terminal", "pipe", {}, [], held),
+            ("Codex at a shell prompt", "prompt", codex, [], held),
+            ("Claude at a shell prompt without session metadata", "prompt", {"CLAUDECODE": "1"}, [], held),
+            ("Codex overrides the routing caller", "prompt", codex, ["--caller", "human"], held),
+            ("agent passes -y for the user", "pipe", codex, ["-y"], ran),
+            ("approval.mode auto", "pipe", {"SUMMON_CONFIG_DIR": "auto"}, [], auto),
+        ]
         with tempfile.TemporaryDirectory() as tmp:
-            advisor = Path(tmp) / "claude"
-            advisor.write_text("#!/bin/sh\necho invoked >> calls\necho 'VERDICT: PROCEED'\n")
-            advisor.chmod(0o755)
-            env = {
-                "HOME": tmp,
-                "PATH": os.pathsep.join((tmp, os.environ["PATH"])),
-                "SUMMON_CONFIG_DIR": tmp,
-                "SUMMON_STATE_DIR": tmp,
-            }
-            calls = Path(tmp) / "calls"
-            cases: list[tuple[str, bool, dict[str, str], list[str], bool]] = [
-                ("human terminal", True, {}, [], True),
-                ("human requests a proposal", True, {}, ["--propose"], False),
-                ("unattended command", False, {}, [], False),
-                ("agent terminal", True, {"CODEX_THREAD_ID": "test-session"}, [], False),
-                ("Claude terminal without session metadata", True, {"CLAUDECODE": "1"}, [], False),
-                ("agent overrides routing caller", True, {"CODEX_THREAD_ID": "test-session"}, ["--caller", "human"], False),
-                ("user invokes the skill", False, {"CODEX_THREAD_ID": "test-session"}, ["-y"], True),
-            ]
-            master, slave = os.openpty()
-            try:
-                for label, terminal, caller_env, flags, should_run in cases:
-                    with self.subTest(label=label):
-                        calls.unlink(missing_ok=True)
-                        result = subprocess.run(
-                            [BIN_SUMMON, "--json", "review", "--to", "fable", *flags, "Review the plan"],
-                            cwd=tmp, env=env | caller_env, stdin=slave if terminal else subprocess.DEVNULL,
-                            capture_output=True, text=True, check=True, timeout=10,
-                        )
-                        self.assertEqual(calls.exists(), should_run)
-                        output = json.loads(result.stdout)
-                        if should_run:
-                            self.assertEqual(output["verdict"], "PROCEED")
+            root = Path(tmp)
+            (root / "claude").write_text("#!/bin/sh\necho invoked >> \"$CALLS\"\necho 'VERDICT: PROCEED'\n")
+            (root / "claude").chmod(0o755)
+            (root / "auto").mkdir()
+            example = (ROOT / "config.example.toml").read_text(encoding="utf-8")
+            (root / "auto" / "config.toml").write_text(example.replace('mode = "propose"', 'mode = "auto"'))
+            for label, launcher, caller_env, flags, want_kinds in cases:
+                with self.subTest(label=label):
+                    case = Path(tempfile.mkdtemp(dir=root))
+                    env = {
+                        "HOME": tmp,
+                        "PATH": os.pathsep.join((tmp, os.environ["PATH"])),
+                        "SUMMON_CONFIG_DIR": tmp,
+                        "SUMMON_STATE_DIR": str(case),
+                        "CALLS": str(case / "calls"),
+                    } | caller_env
+                    env["SUMMON_CONFIG_DIR"] = str(root / env["SUMMON_CONFIG_DIR"])
+                    line = shlex.join([BIN_SUMMON, "--json", "review", "--to", "fable", *flags, "Review the plan"])
+                    line += f" > {shlex.quote(str(case / 'out.json'))}"
+                    if launcher == "prompt < file":
+                        line += " < /dev/null"
+                    master, slave = os.openpty()
+                    try:
+                        if launcher.startswith("prompt"):
+                            os.write(master, f"{line}\nexit\n".encode())
+                            argv = ["sh", "-i"]
                         else:
-                            self.assertEqual(output["status"], "proposal_created")
-            finally:
-                os.close(slave)
-                os.close(master)
+                            argv = ["sh", "-c", f"{line}; true" if launcher == "sh -c" else f"exec {line}"]
+                        result = subprocess.run(
+                            argv, cwd=case, env=env, stdin=subprocess.DEVNULL if launcher == "pipe" else slave,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=10,
+                            start_new_session=True,
+                        )
+                    finally:
+                        os.close(slave)
+                        os.close(master)
+
+                    log = case / "events.jsonl"
+                    events = [json.loads(row) for row in log.read_text().splitlines()] if log.exists() else []
+                    self.assertEqual([row["kind"] for row in events], want_kinds, result.stderr)
+                    self.assertEqual((case / "calls").exists(), "consult" in want_kinds)
+                    output = json.loads((case / "out.json").read_text())
+                    if want_kinds == held:
+                        self.assertEqual(output["status"], "proposal_created")
+                        continue
+                    self.assertEqual(output["verdict"], "PROCEED")
+                    if want_kinds == ran:
+                        proposal, decision, consult = events
+                        self.assertEqual((decision["decision"], decision["implicit"]), ("approved", True))
+                        self.assertEqual(
+                            {proposal["proposal_id"]}, {decision["proposal_id"], consult["proposal_id"]}
+                        )
+                        again = subprocess.run(
+                            [BIN_SUMMON, "confirm", proposal["proposal_id"]],
+                            cwd=case, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+                        )
+                        self.assertIn("already decided", again.stdout + again.stderr)
+                        self.assertEqual((case / "calls").read_text().count("invoked"), 1)
 
     def test_propose_confirm_redirect_skip_and_parallel_panel_execution(self) -> None:
         # Oracle: SPEC.md Section 4 & 5.2 (0-token proposal -> redirect/skip training log + parallel SPLIT synthesis).
