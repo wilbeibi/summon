@@ -16,116 +16,14 @@
 
 ## 2. Configuration Schema (`$SUMMON_CONFIG_DIR/config.toml`)
 
-```toml
-version = 1
-
-[defaults]
-advisors = ["opus", "codex", "gemini"]
-timeout_seconds = 90
-
-[approval]
-# "propose" = agent summons emit a 0-token proposal for human confirmation (-y bypasses).
-# "auto"    = execute consultations immediately without confirmation.
-mode = "propose"
-
-[budget]
-max_calls_per_hour = 12
-
-[classifier]
-mode = "off"
-model = "jev-latest"
-min_confidence = 0.55
-timeout_seconds = 2.0
-
-[stop_gate]
-enabled = false
-min_edited_files = 2
-review_unverified_edits = true
-review_tail_failures = true
-timeout_seconds = 75
-
-[advisors.opus]
-runner = "claude"
-model = "opus"
-effort = "high"
-skip_callers = ["claude"]
-skip_models = ["*opus*"]
-timeout_seconds = 90
-max_calls_per_5h = 10
-
-[advisors.codex]
-runner = "codex"
-model = "gpt-5.4"
-effort = "high"
-skip_callers = ["codex"]
-skip_models = []
-timeout_seconds = 90
-max_calls_per_5h = 15
-
-[advisors.gemini]
-runner = "agy"
-model = "gemini-2.5-pro"
-effort = "high"
-skip_callers = ["agy"]
-skip_models = ["*gemini-2.5-pro*"]
-timeout_seconds = 180
-max_calls_per_5h = 15
-
-[[routes]]
-name = "plan"
-aliases = ["experiment", "exp", "proposal", "ablation", "research", "prd", "requirements", "rfc"]
-description = "Upfront architecture plans, RFCs/PRDs, experiment design, ablations, and eval methodology (parallel panel)"
-callers = []
-advisors = ["opus", "codex", "gemini"]
-fanout = 2
-tools = []
-paths = ["**/PLAN.md", "**/implementation_plan.md", "**/RFC*.md", "**/PRD*.md"]
-keywords = ["experiment", "ablation", "hypothesis", "plan review", "tradeoff", "prd", "rfc"]
-focus = "Challenge problem framing, single-writer state ownership, propose simpler mechanisms or stronger controls, and name concrete falsifiable checks before implementation begins."
-
-[[routes]]
-name = "computer-use"
-aliases = ["cua", "gui", "browser", "ui-automation"]
-description = "GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
-callers = ["agy", "claude"]
-advisors = ["codex", "gemini"]
-fanout = 1
-tools = ["*computer*", "*browser*", "*playwright*", "*screencapture*"]
-paths = ["**/browser*", "**/e2e/**"]
-keywords = ["computer use", "computer-use", "playwright", "osascript", "applescript", "screenshot", "ui automation"]
-focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."
-
-[[routes]]
-name = "infra"
-aliases = ["systems", "arch", "architecture", "design"]
-description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
-callers = []
-advisors = ["opus", "codex", "gemini"]
-fanout = 1
-tools = []
-paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
-keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "concurrency", "race condition", "rollout"]
-focus = "Check layer ownership, single-writer invariants, state-machine exits (failures/timeouts/crashes), idempotent rerun convergence, and rollout compatibility."
-
-[[routes]]
-name = "prose"
-aliases = ["writing", "docs", "copy", "text"]
-description = "Prose writing, essays, blog posts, documentation clarity, wording, and tone polish"
-callers = []
-advisors = ["gemini", "opus", "codex"]
-fanout = 1
-tools = []
-paths = ["**/README.md", "**/docs/**/*.md", "**/blog/**"]
-keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite"]
-focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."
-```
+`config.example.toml` is the schema, spelled out with the built-in defaults; it must match `DEFAULT_CONFIG_TOML` in `summon/config.py` (a test enforces this). The defaults define roles, matched by `--topic` or alias only: `oracle` (Fable), `critic` (`codex-astra` + `carbon`, fanout 2), `prose` (`neon`), and `computer-use` (`codex`). Routes may also match by `tools`, `paths`, and `keywords`; `tests/fixtures/keyword-routes.toml` exercises those matchers.
 
 ---
 
 ## 3. Multi-Advisor Routing & Budget Selection
 
 1. **Explicit target(s) (`--to a[,b,...]`)**:
-   - Comma-separated or repeated `--to` selects an explicit ordered advisor set (e.g., `--to opus,codex`).
+   - Comma-separated or repeated `--to` selects an explicit ordered advisor set (e.g., `--to fable,codex-astra`).
    - Explicit `--to` bypasses `skip_callers`/`skip_models`, while still checking rolling `[budget]` caps unless `--force` is passed.
 2. **Route `fanout` (`fanout >= 1`)**:
    - When a route matches (by `--topic`, `tools`, `paths`, `keywords`, or optional Jev `Choice`), `resolve_route` walks `route.advisors` (falling back to `defaults.advisors`), skipping entries excluded by:
@@ -176,7 +74,7 @@ When `len(selected_advisors) > 1`:
   - `UNANIMOUS` when all succeeded advisors return the same `VERDICT`.
   - `SPLIT` when succeeded advisors return different `VERDICT` values.
 - Output header:
-  `PANEL VERDICT: <worst_verdict> (agreement: UNANIMOUS|SPLIT — opus=..., codex=...)` followed by each advisor's full structured response.
+  `PANEL VERDICT: <worst_verdict> (agreement: UNANIMOUS|SPLIT — codex-astra=..., carbon=...)` followed by each advisor's full structured response.
 
 ---
 
@@ -200,7 +98,7 @@ summon gc [--days N]                       Remove stale Stop-hook claim files
 Key flags on `review` / `run`:
 - `-y, --yes`: Execute immediately, bypassing `approval.mode = "propose"`.
 - `--propose`: Force proposal mode even if `approval.mode = "auto"`.
-- `--topic <name>`: Route by task domain (`plan`, `experiment`, `computer-use`, `infra`, `prose`).
+- `--topic <name>`: Route by role name or alias (`oracle`, `critic`, `prose`, `computer-use`; aliases such as `plan`, `infra`, `adversarial`).
 - `--to <a[,b]>`: Target one or multiple advisors (`review`) or a single executor (`run`).
 - `--plan <path>`: Review a plan Markdown file in low-cost single-pass mode (`review`) or attach a reference doc (`run`).
 - `--no-tools` / `--with-tools`: Explicitly disable or enable advisor repo-reading tools (`review`).

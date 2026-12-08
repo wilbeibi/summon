@@ -74,7 +74,7 @@ Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-
 1. **Nested-advisor suppression**: `claude` subprocesses receive `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` so an advisor call never triggers inner `/advisor` calls.
 2. **Plan-focused light mode (`--plan <file>` / `--no-tools`)**: Reviewing a written plan (`--plan DESIGN.md`) sends only the plan document, user goal, and compact Git status with repo-crawling tools disabled by default (`--no-tools`), completing in a single forward pass (~3-5k input tokens per model) instead of multi-turn repo crawling.
 3. **Rolling window caps (`[budget]`)**: `events.jsonl` acts as the single source of truth for per-advisor (`max_calls_per_5h`) and global (`max_calls_per_hour`) rolling call caps. When the primary advisor hits its cap, routing automatically falls back to the next eligible advisor in the route (or stops with a clear budget message).
-4. **Targeted multi-advisor fan-out (`fanout = 2` / `--to opus,codex`)**: Parallel consultation across multiple advisors (for example, `opus` + `codex` reviewing an experiment or architecture plan before execution) runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` vs `SPLIT` lattice) at zero extra LLM synthesis cost.
+4. **Targeted multi-advisor fan-out (`fanout = 2` / `--to fable,codex-astra`)**: Parallel consultation across multiple advisors (for example, `codex-astra` + `carbon` reviewing an experiment or architecture plan before execution) runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` vs `SPLIT` lattice) at zero extra LLM synthesis cost.
 
 ### Failure and Edge-Case Walk
 

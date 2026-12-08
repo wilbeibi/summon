@@ -9,7 +9,7 @@ Treat the text after `/summon` (Claude Code or Antigravity) or `$summon` (Codex)
 
 When the user invokes this skill or explicitly asks you to consult an advisor, run `summon review -y ...` immediately. If the user asks only for a proposal, use `--propose`. When you initiate a consultation, including a follow-up, use `summon review --propose ...` and wait for the user's decision.
 
-`summon` pairs the active coding agent with orthogonal advisors configured in `~/.config/summon/config.toml` (for example `opus`, `codex`, `gemini`).
+`summon` pairs the active coding agent with orthogonal advisors configured in `~/.config/summon/config.toml` (by default `fable` as the oracle, `codex-astra` + `carbon` as the critic panel, `neon` for prose).
 
 ## When to propose a review
 
@@ -17,10 +17,10 @@ Gather enough evidence to name the unresolved choice. If a quick local check wou
 
 Choose the route that fits the task:
 
-1. **Before approach or experiment design crystallizes (`--topic plan`)**:
-   After quick orientation (reading files, seeing what exists) and *before* writing code or launching training/evals, summon the parallel panel (`--topic plan` / `--plan <path>`). Use it to stress-test problem framing, controls, and simpler architectures.
-2. **Before multi-file systems or state changes (`--topic infra`)**:
-   Summon an orthogonal advisor to check single-writer invariants, state-machine exits, and rollout safety.
+1. **Before an approach crystallizes, when stuck, or before declaring done (`--topic oracle`, alias `plan` / `infra`)**:
+   After quick orientation and *before* writing code or launching training/evals, ask the oracle (Fable by default) to stress-test problem framing, single-writer invariants, state-machine exits, and simpler mechanisms.
+2. **When the work needs an adversarial review (`--topic critic`, alias `adversarial`)**:
+   Two non-Claude advisors (`codex-astra` + `carbon` by default) review independently and the panel reports agreement.
 3. **When delegating GUI, browser, or desktop actions (`summon run --topic computer-use`)**:
    Use `summon run` (single-writer execution) when you want a specialist CLI like `codex` to perform a computer-use or bounded action task instead of giving read-only advice. Wait for it to finish before touching the same files or UI.
 4. **Before shipping prose or documentation (`summon review --topic prose`)**:
@@ -38,7 +38,7 @@ summon review --propose --topic plan --plan PLAN.md "Check controls, invariants,
 summon run --propose --topic computer-use "Click Export in Safari and verify ~/Downloads/report.csv"
 
 # Or propose explicit parallel review advisors
-summon review --propose --to opus,codex --plan DESIGN.md "Stress-test invariants"
+summon review --propose --to fable,codex-astra --plan DESIGN.md "Stress-test invariants"
 ```
 
 When `summon` outputs `APPROVAL REQUIRED`:
