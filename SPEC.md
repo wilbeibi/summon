@@ -182,24 +182,26 @@ When `len(selected_advisors) > 1`:
 ## 6. CLI Surface
 
 ```text
-summon review [options] [question]          Propose or run single/multi-advisor consultation
+summon review [options] [question]          Propose or run read-only single/multi-advisor review
+summon run [options] <task>                 Propose or run single-writer delegated task
 summon confirm <proposal_id> [--to a,b]    Approve (or retarget) a pending proposal and run it
 summon skip <proposal_id> [--reason "..."] Reject a pending proposal and log negative label
 summon route [options] [question]          Dry-run task routing and budget checks
 summon routes [--json|--plain]             List configured task routes, fanout, and budgets
 summon budget [--json]                     Show rolling 1h / 5h advisor call usage vs caps
-summon hook stop [--harness <h>]           Run unified Stop-hook gate
+summon hook stop [--harness <h>]           Run unified Stop-hook gate (read-only, budget-enforced)
 summon doctor [--json]                     Verify auth modes, binaries, and config
-summon log [--limit N] [--json]            Inspect proposals, decisions, consultations, ratings
+summon log [--limit N] [--json]            Inspect proposals, decisions, consultations, runs, and ratings
 summon rate <advice_id> <useful|noise>     Record post-hoc quality rating
 summon gc [--days N]                       Remove stale Stop-hook claim files
 ```
 
-Key flags on `review`:
+Key flags on `review` / `run`:
 - `-y, --yes`: Execute immediately, bypassing `approval.mode = "propose"`.
 - `--propose`: Force proposal mode even if `approval.mode = "auto"`.
 - `--topic <name>`: Route by task domain (`plan`, `experiment`, `computer-use`, `infra`, `prose`).
-- `--to <a[,b]>`: Target one or multiple advisors in parallel (e.g. `--to opus,codex`).
-- `--plan <path>`: Review a plan Markdown file in low-cost single-pass mode.
-- `--no-tools` / `--with-tools`: Explicitly disable or enable advisor repo-reading tools.
-- `-f, --force`: Bypass recursion and rolling budget caps.
+- `--to <a[,b]>`: Target one or multiple advisors (`review`) or a single executor (`run`).
+- `--plan <path>`: Review a plan Markdown file in low-cost single-pass mode (`review`) or attach a reference doc (`run`).
+- `--no-tools` / `--with-tools`: Explicitly disable or enable advisor repo-reading tools (`review`).
+- `--access <workspace|full>`: Execution access level for `run` (`full` requires `run_access = "full"` in `config.toml` or `--force`).
+- `-f, --force`: Bypass recursion, rolling budget caps, and `run_access` policy checks.

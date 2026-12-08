@@ -1,6 +1,6 @@
 ---
 name: summon
-description: Consult configured cross-model advisors (opus, codex, gemini) for plan, infrastructure, computer-use, or prose review. Run explicit user requests immediately. Ask for approval when suggesting a review.
+description: Summon configured cross-model CLIs (opus, codex, gemini) for read-only reviews (`summon review`) or single-writer delegated actions (`summon run`, e.g. computer-use via Codex). Run explicit user requests immediately. Ask for approval when suggesting a review or action.
 ---
 
 # summon — Task-Routed Cross-Model Advisor
@@ -19,9 +19,9 @@ Choose a route based on the decision the user is making:
    After quick orientation (reading files, seeing what exists) and *before* writing code or launching training/evals, summon the parallel panel (`--topic plan` / `--plan <path>`). Use it to stress-test problem framing, controls, and simpler architectures.
 2. **Before multi-file systems or state changes (`--topic infra`)**:
    Summon an orthogonal advisor to check single-writer invariants, state-machine exits, and rollout safety.
-3. **When stuck on GUI, browser, or shell mechanics (`--topic computer-use`)**:
-   After >=2 failed attempts on coordinates, focus, or selectors, summon `--topic computer-use`.
-4. **Before shipping prose or documentation (`--topic prose`)**:
+3. **When delegating GUI, browser, or desktop actions (`summon run --topic computer-use`)**:
+   Use `summon run` (single-writer execution) when you want a specialist CLI like `codex` to perform a computer-use or bounded action task instead of giving read-only advice. Wait for it to finish before touching the same files or UI.
+4. **Before shipping prose or documentation (`summon review --topic prose`)**:
    Summon `--topic prose` to check structure, rhythm, and concision.
 
 ## Propose -> User Confirm -> Execute Workflow
@@ -32,7 +32,10 @@ An agent-initiated proposal spends **0 tokens** and prints a `prop_...` ID:
 # 1. Propose consulting the configured plan panel (0 tokens spent)
 summon review --propose --topic plan --plan PLAN.md "Check controls, invariants, and edge cases"
 
-# Or propose explicit parallel advisors
+# 2. Propose delegating a single-writer action (e.g. computer-use to codex; 0 tokens spent)
+summon run --propose --topic computer-use "Click Export in Safari and verify ~/Downloads/report.csv"
+
+# Or propose explicit parallel review advisors
 summon review --propose --to opus,codex --plan DESIGN.md "Stress-test invariants"
 ```
 

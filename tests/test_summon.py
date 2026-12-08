@@ -887,5 +887,130 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
             self.assertFalse(calls_log.exists(), "Stop hook must not invoke advisor when 1h budget cap is exhausted")
 
 
+class DelegatedRunContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cfg = load_config(ROOT / "config.example.toml")
+
+    def test_adapter_access_modes_map_to_native_cli_flags(self) -> None:
+        # Oracle: SPEC.md Section 6 & DESIGN.md Invariant 2 (workspace vs full access flags; claude always strips API key).
+        old_key = os.environ.get("ANTHROPIC_API_KEY")
+        os.environ["ANTHROPIC_API_KEY"] = "sk-ant-must-be-stripped"
+        try:
+            codex_ws, _, _ = get_adapter("codex").build_command(self.cfg.advisors["codex"], "SYS", "TASK", "/tmp", 60, access="workspace")
+            self.assertEqual(codex_ws[codex_ws.index("-s") + 1], "workspace-write")
+            codex_full, _, _ = get_adapter("codex").build_command(self.cfg.advisors["codex"], "SYS", "TASK", "/tmp", 60, access="full")
+            self.assertEqual(codex_full[codex_full.index("-s") + 1], "danger-full-access")
+
+            claude_ws, _, c_env = get_adapter("claude").build_command(self.cfg.advisors["opus"], "SYS", "TASK", "/tmp", 60, access="workspace")
+            self.assertEqual(claude_ws[claude_ws.index("--permission-mode") + 1], "acceptEdits")
+            self.assertNotIn("--tools", claude_ws)
+            self.assertNotIn("ANTHROPIC_API_KEY", c_env)
+            self.assertEqual(c_env.get("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"), "1")
+            claude_full, _, _ = get_adapter("claude").build_command(self.cfg.advisors["opus"], "SYS", "TASK", "/tmp", 60, access="full")
+            self.assertEqual(claude_full[claude_full.index("--permission-mode") + 1], "bypassPermissions")
+
+            agy_ws, _, _ = get_adapter("agy").build_command(self.cfg.advisors["gemini"], "SYS", "TASK", "/tmp", 60, access="workspace")
+            self.assertIn("--sandbox", agy_ws)
+            self.assertEqual(agy_ws[agy_ws.index("--mode") + 1], "accept-edits")
+            agy_full, _, _ = get_adapter("agy").build_command(self.cfg.advisors["gemini"], "SYS", "TASK", "/tmp", 60, access="full")
+            self.assertIn("--dangerously-skip-permissions", agy_full)
+            self.assertNotIn("--sandbox", agy_full)
+        finally:
+            if old_key is None:
+                os.environ.pop("ANTHROPIC_API_KEY", None)
+            else:
+                os.environ["ANTHROPIC_API_KEY"] = old_key
+
+    def test_summon_run_single_writer_access_policy_and_propose_confirm_flow(self) -> None:
+        # Oracle: DESIGN.md Single Writer & SPEC.md Section 6 (fanout=1, full access gated by config, propose->confirm runs codex).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            state_dir = tmp_path / "state"
+            cfg_dir = tmp_path / "cfg"
+            cfg_dir.mkdir()
+            raw_cfg = (ROOT / "config.example.toml").read_text(encoding="utf-8")
+            (cfg_dir / "config.toml").write_text(
+                raw_cfg.replace('# run_access = "full"', 'run_access = "full"'),
+                encoding="utf-8",
+            )
+
+            args_log = tmp_path / "codex_argv.json"
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "codex").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                f"open({str(args_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+                "out = sys.argv[sys.argv.index('-o') + 1]\n"
+                "open(out, 'w').write('STATUS: DONE\\nSUMMARY: Clicked Export\\nCHANGES: ~/Downloads/report.csv\\nVERIFICATION: File exists\\n')\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "codex").chmod(0o755)
+
+            env = dict(os.environ)
+            env.pop("ADVISE_DEPTH", None)
+            env["SUMMON_STATE_DIR"] = str(state_dir)
+            env["SUMMON_CONFIG_DIR"] = str(cfg_dir)
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+
+            # 1. Multi-target `summon run --to opus,codex` is rejected (single-writer invariant).
+            multi = subprocess.run(
+                [sys.executable, BIN_SUMMON, "run", "--to", "opus,codex", "Edit files"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(multi.returncode, 2)
+
+            # 2. Requesting `--access full` on a route without `run_access = "full"` is rejected without --force.
+            denied_full = subprocess.run(
+                [sys.executable, BIN_SUMMON, "run", "--topic", "infra", "--access", "full", "Restart daemon"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(denied_full.returncode, 2)
+
+            # 3. A fanout=2 route (`plan`) collapses to a single executor under `summon run`.
+            plan_prop = json.loads(
+                subprocess.check_output(
+                    [sys.executable, BIN_SUMMON, "--json", "run", "--caller", "codex", "--topic", "plan", "Write benchmark script"],
+                    text=True, env=env,
+                )
+            )
+            self.assertEqual(plan_prop["action"], "run")
+            self.assertEqual(plan_prop["access"], "workspace")
+            self.assertEqual(len(plan_prop["proposed_advisors"]), 1)
+
+            # 4. Computer-use route with `run_access = "full"` proposes 0-token run, then confirm executes codex with danger-full-access.
+            cua_prop = json.loads(
+                subprocess.check_output(
+                    [sys.executable, BIN_SUMMON, "--json", "run", "--caller", "claude", "--topic", "computer-use", "Export Safari table"],
+                    text=True, env=env,
+                )
+            )
+            self.assertEqual((cua_prop["action"], cua_prop["access"]), ("run", "full"))
+            self.assertEqual(cua_prop["proposed_advisors"], ["codex"])
+            self.assertFalse(args_log.exists(), "propose step must not invoke codex")
+
+            # Confirming a `run` proposal with multiple targets is also rejected.
+            bad_conf = subprocess.run(
+                [sys.executable, BIN_SUMMON, "confirm", cua_prop["proposal_id"], "--to", "opus,codex"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(bad_conf.returncode, 2)
+
+            conf = json.loads(
+                subprocess.check_output(
+                    [sys.executable, BIN_SUMMON, "--json", "confirm", cua_prop["proposal_id"]],
+                    text=True, env=env,
+                )
+            )
+            self.assertEqual((conf["action"], conf["verdict"]), ("run", "DONE"))
+            recorded_argv = json.loads(args_log.read_text(encoding="utf-8"))
+            self.assertEqual(recorded_argv[recorded_argv.index("-s") + 1], "danger-full-access")
+
+            events = [json.loads(line) for line in (state_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            run_rows = [e for e in events if e["kind"] == "consult" and e.get("action") == "run"]
+            self.assertEqual(len(run_rows), 1)
+            self.assertEqual((run_rows[0]["access"], run_rows[0]["verdict"]), ("full", "DONE"))
+
+
 if __name__ == "__main__":
     unittest.main()

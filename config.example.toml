@@ -80,6 +80,8 @@ description = "GUI desktop control, browser automation, AppleScript, screenshots
 callers = ["agy", "claude"]
 advisors = ["codex", "gemini"]
 fanout = 1
+# Uncomment to allow unsandboxed desktop/GUI access during `summon run --topic computer-use`:
+# run_access = "full"
 tools = ["*computer*", "*browser*", "*playwright*", "*screencapture*"]
 paths = ["**/browser*", "**/e2e/**"]
 keywords = ["computer use", "computer-use", "playwright", "osascript", "applescript", "screenshot", "ui automation"]
