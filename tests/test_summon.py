@@ -254,8 +254,8 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
             self.assertEqual(p_idx, len(a_argv) - 2)
             settings_idx = a_argv.index("--settings")
             denied = json.loads(a_argv[settings_idx + 1])["permissions"]["deny"]
-            self.assertIn("write_file", denied)
-            self.assertIn("read_file", denied, "no_tools=True on agy must deny read_file for single-pass plan mode")
+            # Rule syntax verified against agy 1.5.23: bare names ("write_file", "run_command") match nothing.
+            self.assertEqual(set(denied), {"command(*)", "write_file(/)", "read_file(/)"})
         finally:
             if old_key is None:
                 os.environ.pop("ANTHROPIC_API_KEY", None)
@@ -818,6 +818,7 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
                 "PATH": f"{fake_bin}:/usr/bin:/bin",
                 "SUMMON_CONFIG_DIR": str(tmp_path / "empty_cfg"),
                 "SUMMON_STATE_DIR": str(tmp_path / "state"),
+                "SUMMON_NO_UPDATE_CHECK": "1",
             }
 
             ok_run = subprocess.run(
@@ -885,6 +886,113 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
 
             self.assertEqual((out, code), ("", 0))
             self.assertFalse(calls_log.exists(), "Stop hook must not invoke advisor when 1h budget cap is exhausted")
+
+    def test_single_advisor_timeout_reports_reason_not_auth(self) -> None:
+        # Regression: a lone advisor timing out printed "summon error: . Run `summon doctor`..." (empty reason).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "claude").write_text("#!/bin/sh\nsleep 5\n", encoding="utf-8")
+            (fake_bin / "claude").chmod(0o755)
+            cfg = tmp_path / "cfg.toml"
+            cfg.write_text('[defaults]\nadvisors = ["opus"]\n\n[advisors.opus]\nrunner = "claude"\nmodel = "opus"\n', encoding="utf-8")
+            env = {
+                "HOME": str(tmp_path),
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "SUMMON_CONFIG_DIR": str(tmp_path / "empty_cfg"),
+                "SUMMON_STATE_DIR": str(tmp_path / "state"),
+            }
+            run = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--config", str(cfg), "review", "-y", "--to", "opus", "--timeout", "1", "check"],
+                capture_output=True, text=True, env=env, cwd=tmp,
+            )
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn("timed out", run.stderr)
+            self.assertNotIn("summon doctor", run.stderr)
+
+    def test_stop_hook_records_one_gate_row_per_evaluated_turn(self) -> None:
+        # Oracle: DESIGN.md Section 4 (every evaluated Stop turn leaves one kind="gate" row, reviewed or not,
+        # so trigger thresholds can be tuned against the turns that were skipped; a disabled gate only logs).
+        readonly_rows = [
+            {"role": "user", "content": "Explain the ledger"},
+            {"role": "assistant", "content": [{"type": "text", "text": "It appends JSONL."}]},
+        ]
+        cases = [
+            # (name, gate enabled, transcript rows or None for unverified edit, hourly cap, want outcome, want triggered)
+            ("readonly", True, readonly_rows, 100, "not_triggered", False),
+            ("capped", True, None, 1, "over_budget", True),
+            ("consulted", True, None, 100, "consulted", True),
+            ("disabled", False, None, 100, "disabled", True),
+        ]
+        for name, enabled, rows, cap, want_outcome, want_triggered in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                state = tmp_path / "state"
+                if rows is None:
+                    tp = self._write_unverified_edit_transcript(tmp_path)
+                else:
+                    tp = tmp_path / "transcript.jsonl"
+                    tp.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+                fake_bin = tmp_path / "bin"
+                fake_bin.mkdir()
+                calls_log = tmp_path / "calls.log"
+                (fake_bin / "claude").write_text(
+                    f"#!/bin/sh\necho x >> {str(calls_log)!r}\nprintf 'VERDICT: PROCEED\\n'\n", encoding="utf-8"
+                )
+                (fake_bin / "claude").chmod(0o755)
+                if cap == 1:
+                    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    Ledger(state).append(
+                        {"kind": "consult", "status": "ok", "at": now_iso, "advisor": "opus", "runner": "claude", "advisor_model": "opus"}
+                    )
+                cfg = replace(
+                    self.cfg,
+                    budget=replace(self.cfg.budget, max_calls_per_hour=cap),
+                    stop_gate=replace(self.cfg.stop_gate, enabled=enabled),
+                )
+                hook_in = json.dumps({
+                    "session_id": f"sess-gate-{name}",
+                    "turn_id": "turn-1",
+                    "transcript_path": str(tp),
+                    "cwd": tmp,
+                    "stop_hook_active": False,
+                    "last_assistant_message": "Done.",
+                })
+                old_path = os.environ.get("PATH", "")
+                saved_depth = os.environ.pop("ADVISE_DEPTH", None)
+                os.environ["PATH"] = f"{fake_bin}:{old_path}"
+                try:
+                    out, code = handle_stop_hook(hook_in, cfg, sdir=state, catchup_bin="/nonexistent")
+                finally:
+                    os.environ["PATH"] = old_path
+                    if saved_depth is not None:
+                        os.environ["ADVISE_DEPTH"] = saved_depth
+
+                events = Ledger(state).read_events(limit=0)
+                gates = [r for r in events if r.get("kind") == "gate"]
+                self.assertEqual(len(gates), 1, f"{name}: gate rows {gates}")
+                gate = gates[0]
+                self.assertEqual((gate["outcome"], gate["triggered"]), (want_outcome, want_triggered), name)
+                self.assertEqual((gate["session_id"], gate["turn_key"]), (f"sess-gate-{name}", "turn-1"), name)
+                self.assertEqual((out, code), ("", 0), f"{name}: hook output")
+                self.assertEqual(calls_log.exists(), want_outcome == "consulted", f"{name}: advisor invoked")
+                consult_ids = [r["advice_id"] for r in events if r.get("kind") == "consult" and r.get("advice_id")]
+                if want_outcome == "consulted":
+                    self.assertEqual([gate.get("advice_id")], consult_ids, "gate row must link to its consult row")
+                else:
+                    self.assertNotIn("advice_id", gate)
+
+                env = dict(os.environ, SUMMON_STATE_DIR=str(state), SUMMON_CONFIG_DIR=tmp)
+                env.pop("ADVISE_DEPTH", None)
+                default_log = json.loads(subprocess.run(
+                    [BIN_SUMMON, "--json", "log"], capture_output=True, text=True, env=env, check=True,
+                ).stdout)
+                gated_log = json.loads(subprocess.run(
+                    [BIN_SUMMON, "--json", "log", "--gates"], capture_output=True, text=True, env=env, check=True,
+                ).stdout)
+                self.assertNotIn("gate", [r.get("kind") for r in default_log], "summon log hides gate rows by default")
+                self.assertIn("gate", [r.get("kind") for r in gated_log])
 
 
 class DelegatedRunContractTests(unittest.TestCase):

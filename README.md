@@ -135,8 +135,8 @@ summon skip <prop_id> [--reason "..."]   Reject a proposal and record the decisi
 summon route [flags] [question]          Dry-run task routing and self-exclusion
 summon routes [--json|--plain]           List configured routes, fanout, and advisor caps
 summon budget [--json]                   Show rolling 1h global and 5h per-advisor usage
-summon doctor [--json]                   Verify config, CLI binaries, and subscription auth
-summon log [-n N] [--json]               Inspect recent proposals, decisions, reviews, runs, and ratings
+summon doctor [--json]                   Verify config, CLI binaries, and subscription auth; report commits behind upstream
+summon log [-n N] [--gates] [--json]     Inspect recent proposals, decisions, reviews, runs, and ratings (--gates adds Stop-hook gate rows)
 summon rate <advice_id> useful|noise     Record post-hoc rating for a completed review
 summon hook stop [--harness <h>]         Run opt-in Stop-hook gate (read-only, fail-open)
 summon gc [--days N]                     Remove stale Stop-hook claim files
@@ -159,7 +159,7 @@ All advisor profiles, routes, and caps live in `~/.config/summon/config.toml` (s
 - **Single writer at all times:** `summon review` runs under native read-only flags (`codex exec -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with write/edit/shell tools denied). `summon run` enforces `fanout = 1` and blocks until completion; it never runs parallel writers or opens unsandboxed host access (`access = "full"`) unless you opt in via `config.toml`.
 - **Local CLI subscriptions required:** `summon` shells out to installed `claude`, `codex`, and `agy` binaries. It does not talk directly to vendor HTTP APIs or manage API keys (except the optional `classifier.mode = "jev"` route fallback).
 - **POSIX only:** Timeout enforcement terminates the child process group (`start_new_session=True` + `os.killpg`), which is not supported on native Windows.
-- **Stop hook is opt-in and read-only:** Automatic turn-end reviews (`summon hook stop`) stay disabled until you set `stop_gate.enabled = true` and register the hook in your agent harness. Stop hooks honor rolling budget caps, never invoke `summon run`, and fail open (`exit 0`) on errors or timeouts.
+- **Stop hook is opt-in and read-only:** Automatic turn-end reviews (`summon hook stop`) stay disabled until you set `stop_gate.enabled = true` and register the hook in your agent harness. Stop hooks honor rolling budget caps, never invoke `summon run`, and fail open (`exit 0`) on errors or timeouts. With the gate disabled, a registered hook only logs a `kind="gate"` row per turn.
 
 ## Architecture and License
 

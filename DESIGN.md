@@ -57,7 +57,7 @@ Every architectural choice in `summon` rests on explicit systems-design principl
 | Artifact | Writer | Lifecycle & Semantics |
 |---|---|---|
 | `claims/<hash>.claim` | `summon hook stop` via `O_CREAT \| O_EXCL` | Write-once fence per `(harness, session_id, turn_key)`. Presence means automatic `Stop` review has already claimed this turn. Safe to delete files older than 7 days via `summon gc` or `mtime` sweep. |
-| `events.jsonl` | `summon review`, `summon confirm`, `summon skip`, `summon hook stop`, `summon rate` (`O_APPEND`) | Append-only JSONL ledger of proposals (`kind="proposal"`), human confirmation decisions (`kind="decision"`), completed consultations (`kind="consult"`), and post-hoc ratings (`kind="rating"`). Readers scan sequentially; no row is mutated in place. |
+| `events.jsonl` | `summon review`, `summon confirm`, `summon skip`, `summon hook stop`, `summon rate` (`O_APPEND`) | Append-only JSONL ledger of proposals (`kind="proposal"`), human confirmation decisions (`kind="decision"`), completed consultations (`kind="consult"`), post-hoc ratings (`kind="rating"`), and one Stop-hook gate row per evaluated turn (`kind="gate"`: `triggered`, `reason`, `outcome` = `not_triggered` \| `over_budget` \| `advisor_exhausted` \| `claim_lost` \| `config_error` \| `consulted` \| `disabled`, plus `advice_id` when consulted) so trigger thresholds can be tuned against skipped turns. `summon log` hides gate rows unless `--gates`. Readers scan sequentially; no row is mutated in place. |
 
 ### Cold-Start Rollout: Propose -> Human Confirm -> Training Log
 
@@ -94,7 +94,7 @@ Direct empirical checks against the three CLIs shaped the contracts in `SPEC.md`
 1. **`agy` headless flags**:
    - `-p` takes the prompt as its immediate argument (`-p "<prompt>"` must come after flags or as `-p=...`).
    - `--mode plan` triggers interactive `implementation_plan.md` approval and stalls headless consultation; `--mode plan` combined with `--disable-slash-commands` emits a no-effect warning.
-   - Working read-only invocation: `agy --sandbox --disable-slash-commands --settings '{"permissions":{"deny":["write_file","edit_file","run_command"]}}' --model <model> --print-timeout <N>s -p "<prompt>"`.
+   - Working read-only invocation: `agy --sandbox --disable-slash-commands --settings '{"permissions":{"deny":["command(*)","write_file(/)"]}}' --model <model> --print-timeout <N>s -p "<prompt>"`. Rules are `<category>(<path prefix>)` matched against the resolved path (`/tmp` is `/private/tmp`); bare tool names such as `write_file` or `run_command` match nothing, and a user `toolPermission = "always-proceed"` then lets every write and command through (verified on agy 1.5.23).
 2. **`codex exec` and hooks**:
    - `codex exec` loads `~/.codex/hooks.json` (`SessionStart`, `UserPromptSubmit`, `Stop`). `ADVISE_DEPTH=1` in the child environment is therefore mandatory to prevent recursive `Stop` hook execution.
    - Working read-only invocation: `codex exec -s read-only --ephemeral --skip-git-repo-check -C <cwd> -m <model> -o <outfile> -` with prompt on stdin.

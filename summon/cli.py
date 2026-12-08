@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from typing import Any
 
@@ -232,7 +233,8 @@ def _print_panel_result(panel: PanelResult, decision: RouteDecision, g: dict[str
         return 1 if all_failed else 0
 
     if all_failed:
-        _eprint(f"summon error: {panel.formatted_output}. Run `summon doctor` to check CLI auth.", quiet=False)
+        hint = "" if all(r.status == "timeout" for r in panel.results) else " Run `summon doctor` to check CLI auth."
+        _eprint(f"summon error: {panel.formatted_output}.{hint}", quiet=False)
         return 1
 
     if not g["plain"]:
@@ -821,6 +823,32 @@ def _cmd_hook(rest: list[str], g: dict[str, Any], config: Config) -> int:
     return code
 
 
+def _update_check() -> DoctorCheck:
+    """Report how far a git-checkout install is behind its upstream. Informational: never fails doctor."""
+    repo = Path(__file__).resolve().parent.parent
+    if os.environ.get("SUMMON_NO_UPDATE_CHECK"):
+        return DoctorCheck("updates", True, "skipped (SUMMON_NO_UPDATE_CHECK is set)")
+    if not (repo / ".git").exists() or not shutil.which("git"):
+        return DoctorCheck("updates", True, "skipped (not running from a git checkout)")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, timeout=10)
+
+    try:
+        fetch = git("fetch", "--quiet")
+        behind = git("rev-list", "--count", "HEAD..@{upstream}") if fetch.returncode == 0 else fetch
+    except subprocess.TimeoutExpired:
+        return DoctorCheck("updates", True, "could not check: git fetch timed out after 10s")
+    if behind.returncode != 0:
+        lines = behind.stderr.strip().splitlines()
+        return DoctorCheck("updates", True, f"could not check: {lines[0] if lines else 'git failed'}")
+    count = int(behind.stdout.strip())
+    if count == 0:
+        return DoctorCheck("updates", True, f"{repo} is up to date with its upstream")
+    return DoctorCheck("updates", True, f"{count} commit(s) behind upstream; run `git -C {repo} pull --ff-only`")
+
+
 def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
     if g["help"]:
         print("Usage: summon doctor [--json]\n\nVerify CLI binaries, subscription authentication, and config health.")
@@ -867,6 +895,8 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
         )
     )
 
+    checks.append(_update_check())
+
     bstat = ledger.budget_status(config)
     checks.append(DoctorCheck("budget_1h", not bstat.over_1h, f"{bstat.calls_1h}/{bstat.max_1h} calls used in last 1h"))
 
@@ -885,11 +915,15 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
 def _cmd_log(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
     p = argparse.ArgumentParser(prog="summon log", add_help=False)
     p.add_argument("-n", "--limit", type=int, default=20, help="Number of recent events to show (default: 20)")
+    p.add_argument("--gates", action="store_true", help="Include per-turn Stop-hook gate rows (hidden by default)")
     if g["help"]:
         p.print_help()
         return 0
     ns = p.parse_args(rest)
-    rows = ledger.read_events(limit=ns.limit)
+    rows = ledger.read_events(limit=0)
+    if not ns.gates:
+        rows = [r for r in rows if r.get("kind") != "gate"]
+    rows = rows[-ns.limit:] if ns.limit > 0 else rows
     if g["json"]:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
@@ -906,6 +940,9 @@ def _cmd_log(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
             print(f"{r.get('at','')}  decision {r.get('proposal_id','')}  {r.get('decision','?')} -> [{fin}]")
         elif kind == "rating":
             print(f"{r.get('at','')}  rating   {r.get('advice_id','')}  label={r.get('label','')}")
+        elif kind == "gate":
+            adv = f"  {r['advice_id']}" if r.get("advice_id") else ""
+            print(f"{r.get('at','')}  gate     {r.get('caller','?')} {r.get('outcome','?')} ({r.get('reason','')}){adv}")
         else:
             err = f" err={r['error_message'][:60]}" if r.get("error_message") else ""
             act = r.get("action") or "review"

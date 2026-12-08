@@ -404,9 +404,10 @@ class AgyAdapter(HarnessAdapter):
             raise ValueError(f"unsupported access mode: {access!r}")
         argv = [self.find_bin(), "--disable-slash-commands"]
         if access in ("no_tools", "readonly"):
-            denied = ["write_file", "edit_file", "run_command"]
+            # agy rules are `<category>(<path prefix>)`; bare tool names silently match nothing.
+            denied = ["command(*)", "write_file(/)"]
             if access == "no_tools":
-                denied.extend(["read_file", "view_file", "grep_search", "find_by_name", "list_dir"])
+                denied.append("read_file(/)")
             argv.extend(["--sandbox", "--settings", json.dumps({"permissions": {"deny": denied}})])
         elif access == "workspace":
             argv.extend(["--sandbox", "--mode", "accept-edits"])
