@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "summon"
+version = "0.2.0"
+description = "Task-routed cross-model advisor for coding agents (Claude Code, Codex, Antigravity)"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Hongyi Shen"}]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/wilbeibi/summon"
+Repository = "https://github.com/wilbeibi/summon"
+Issues = "https://github.com/wilbeibi/summon/issues"
+
+[project.scripts]
+summon = "summon.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["summon*"]

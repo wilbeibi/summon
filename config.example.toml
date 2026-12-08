@@ -1,0 +1,110 @@
+# Example configuration for summon.
+# Copy to ~/.config/summon/config.toml and adjust [advisors.*] to match the
+# CLIs and models available on your machine.
+#
+# Set skip_callers = [] on an advisor profile if you want same-CLI cross-model
+# reviews (self-exclusion then matches only on skip_models).
+
+version = 1
+
+[defaults]
+advisors = ["opus", "codex", "gemini"]
+timeout_seconds = 90
+
+[approval]
+# "propose" = agent summons emit a 0-token proposal for you to confirm/skip (-y bypasses).
+# "auto"    = execute consultations immediately without asking first.
+mode = "propose"
+
+[budget]
+max_calls_per_hour = 12
+
+[classifier]
+# Optional fallback classifier when deterministic route matchers miss ("off" | "jev").
+mode = "off"
+model = "jev-latest"
+min_confidence = 0.55
+timeout_seconds = 2.0
+
+[stop_gate]
+# Opt-in completion review hook (`summon hook stop`). Keep false until ready.
+enabled = false
+min_edited_files = 2
+review_unverified_edits = true
+review_tail_failures = true
+timeout_seconds = 75
+
+[advisors.opus]
+runner = "claude"
+model = "opus"
+effort = "high"
+skip_callers = ["claude"]
+skip_models = ["*opus*"]
+timeout_seconds = 90
+max_calls_per_5h = 10
+
+[advisors.codex]
+runner = "codex"
+model = "gpt-5.4"
+effort = "high"
+skip_callers = ["codex"]
+skip_models = []
+timeout_seconds = 90
+max_calls_per_5h = 15
+
+[advisors.gemini]
+runner = "agy"
+model = "gemini-2.5-pro"
+effort = "high"
+skip_callers = ["agy"]
+skip_models = ["*gemini-2.5-pro*"]
+timeout_seconds = 180
+max_calls_per_5h = 15
+
+[[routes]]
+name = "plan"
+aliases = ["experiment", "exp", "proposal", "ablation", "research", "prd", "requirements", "rfc"]
+description = "Upfront architecture plans, RFCs/PRDs, experiment design, ablations, and eval methodology (parallel panel)"
+callers = []
+advisors = ["opus", "codex", "gemini"]
+fanout = 2
+tools = []
+paths = ["**/PLAN.md", "**/implementation_plan.md", "**/RFC*.md", "**/PRD*.md"]
+keywords = ["experiment", "ablation", "hypothesis", "plan review", "tradeoff", "prd", "rfc"]
+focus = "Challenge problem framing, single-writer state ownership, propose simpler mechanisms or stronger controls, and name concrete falsifiable checks before implementation begins."
+
+[[routes]]
+name = "computer-use"
+aliases = ["cua", "gui", "browser", "ui-automation"]
+description = "GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
+callers = ["agy", "claude"]
+advisors = ["codex", "gemini"]
+fanout = 1
+tools = ["*computer*", "*browser*", "*playwright*", "*screencapture*"]
+paths = ["**/browser*", "**/e2e/**"]
+keywords = ["computer use", "computer-use", "playwright", "osascript", "applescript", "screenshot", "ui automation"]
+focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."
+
+[[routes]]
+name = "infra"
+aliases = ["systems", "arch", "architecture", "design"]
+description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
+callers = []
+advisors = ["opus", "codex", "gemini"]
+fanout = 1
+tools = []
+paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
+keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "concurrency", "race condition", "rollout"]
+focus = "Check layer ownership, single-writer invariants, state-machine exits (failures/timeouts/crashes), idempotent rerun convergence, and rollout compatibility."
+
+[[routes]]
+name = "prose"
+aliases = ["writing", "docs", "copy", "text"]
+description = "Prose writing, essays, blog posts, documentation clarity, wording, and tone polish"
+callers = []
+advisors = ["gemini", "opus", "codex"]
+fanout = 1
+tools = []
+paths = ["**/README.md", "**/docs/**/*.md", "**/blog/**"]
+keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite"]
+focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."
