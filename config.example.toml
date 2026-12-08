@@ -91,7 +91,7 @@ focus = "Challenge problem framing and layer ownership, check single-writer inva
 [[routes]]
 name = "critic"
 aliases = ["adversarial", "red-team", "stress-test", "review"]
-description = "Adversarial review by two non-Claude providers, independently"
+description = "Adversarial review by two advisors from different providers, independently"
 callers = []
 advisors = ["codex-astra", "carbon"]
 fanout = 2

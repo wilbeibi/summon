@@ -77,7 +77,7 @@ class RoutingContractTests(unittest.TestCase):
         self.cfg = load_config(ROOT / "tests" / "fixtures" / "keyword-routes.toml")
 
     def test_task_domain_routing_self_exclusion_and_fanout_table(self) -> None:
-        # Oracle: SPEC.md Section 2 & 3 (plan fanout=2, cross-family self-exclusion, path/tool/keyword routing, budget fallback).
+        # Oracle: SPEC.md Section 3 against tests/fixtures/keyword-routes.toml (plan fanout=2, cross-family self-exclusion, path/tool/keyword routing, budget fallback).
         cases = [
             (
                 "agy_experiment_plan_gets_opus_and_codex_panel",

@@ -7,10 +7,10 @@ Let one coding agent CLI summon another model family — for a read-only second 
 **Not for** concurrent multi-agent editing or pay-as-you-go API proxying. Reviews stay strictly read-only, and `summon run` enforces a single blocking executor so only one agent holds write or GUI focus at a time.
 
 ```bash
-$ summon review --plan DESIGN.md "Check state-machine failure modes and simpler alternatives"
+$ summon review --topic oracle --plan DESIGN.md "Check state-machine failure modes and simpler alternatives"
 [summon proposal prop_20261202T180512Z_9a4c1e] APPROVAL REQUIRED (0 tokens spent)
   action:   review
-  route:    infra (path:**/DESIGN.md)
+  route:    oracle (topic:oracle)
   summon:   fable (claude:fable, 0/10 used in 5h)
   mode:     single-pass (--no-tools), plan=/path/to/DESIGN.md
 Ask the user to confirm before running:

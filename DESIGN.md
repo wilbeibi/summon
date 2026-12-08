@@ -22,7 +22,7 @@ Every architectural choice in `summon` rests on explicit systems-design principl
   - *Multiplexers*: Keep `summon` as a plain CLI usable identically in SSH, tmux, or bare shells without terminal-viewport scraping.
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
   - Code implements routing evaluation, context bundling, sandboxed process execution, hook protocol translation, and atomic deduplication.
-  - Task domains (`computer-use`, `infra`, `prose`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`). Adding or retargeting a domain requires zero code edits.
+  - Routes (`oracle`, `critic`, `prose`, `computer-use`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`). Adding or retargeting a domain requires zero code edits.
 - **Single writer (`single writer`)**:
   - During `summon review`, only the caller mutates the workspace; every advisor runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`edit_file`/`run_command` denied).
   - During `summon run` (delegated action, e.g. computer-use or bounded edits), `summon` enforces `fanout = 1` and blocks the caller until the delegated executor returns, so only one writer holds workspace or GUI focus at a time. Unsandboxed host access (`access = "full"`) is disabled by default and requires explicit `run_access = "full"` opt-in in `config.toml`.

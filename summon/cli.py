@@ -139,7 +139,7 @@ def _extract_global_flags(argv: list[str]) -> tuple[dict[str, Any], list[str]]:
 
 def _add_query_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("question", nargs="*", help="Question or review focus for the advisor")
-    p.add_argument("--topic", help="Task domain route or alias (e.g. plan, experiment, computer-use, infra, prose)")
+    p.add_argument("--topic", help="Task domain route or alias (e.g. oracle, critic, prose, computer-use, or an alias such as plan or adversarial)")
     p.add_argument("--to", action="append", default=[], help="Advisor ID(s), comma-separated or repeatable (e.g. fable,codex-astra)")
     p.add_argument("--plan", default="", help="Path to plan Markdown file (uses compact low-cost single-pass bundle)")
     p.add_argument("--reconcile", default="", help="Primary empirical evidence resolving a conflict with prior advice")
