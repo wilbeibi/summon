@@ -1,0 +1,29 @@
+DESIGN.md
+  s_8951639a20f749::t_cd1752eeab2bba 25
+README.md
+  s_8951639a20f749::t_21d10c4306ddda 10,13
+config.example.toml
+  s_8951639a20f749::t_2615554cd5dd5c 94
+summon/cli.py
+  s_8951639a20f749::t_2bb3c3f6cca31a 142
+summon/config.py
+  s_8951639a20f749::t_a76068dcf084ee 103
+tests/test_summon.py
+  s_8951639a20f749::t_3ba232e94da649 80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3d73c40be9d5d90394a5a2fbe5ea649ed3da180a",
+  "prompts": {},
+  "sessions": {
+    "s_8951639a20f749": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f9c12927-da17-4816-a093-2011851e6360",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Hongyi Shen <wilbeibi@gmail.com>"
+    }
+  }
+}
