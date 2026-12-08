@@ -7,11 +7,11 @@ Let one coding agent CLI summon another model family — for a read-only second 
 **Not for** concurrent multi-agent editing or pay-as-you-go API proxying. Reviews stay strictly read-only, and `summon run` enforces a single blocking executor so only one agent holds write or GUI focus at a time.
 
 ```bash
-$ summon review --plan DESIGN.md "Check state-machine failure modes and simpler alternatives"
+$ summon review --topic oracle --plan DESIGN.md "Check state-machine failure modes and simpler alternatives"
 [summon proposal prop_20261202T180512Z_9a4c1e] APPROVAL REQUIRED (0 tokens spent)
   action:   review
-  route:    infra (path:**/DESIGN.md)
-  summon:   opus (claude:opus, 0/10 used in 5h)
+  route:    oracle (topic:oracle)
+  summon:   fable (claude:fable, 0/10 used in 5h)
   mode:     single-pass (--no-tools), plan=/path/to/DESIGN.md
 Ask the user to confirm before running:
   Approve as-is:    summon confirm prop_20261202T180512Z_9a4c1e
@@ -19,13 +19,13 @@ Ask the user to confirm before running:
   Skip / decline:   summon skip prop_20261202T180512Z_9a4c1e --reason "not needed"
 ```
 
-When you confirm a parallel panel (`--topic plan` or `--to opus,codex`), `summon` runs each advisor concurrently in its own process group and merges their verdicts deterministically:
+When you confirm a parallel panel (`--topic critic` or `--to fable,codex-astra`), `summon` runs each advisor concurrently in its own process group and merges their verdicts deterministically:
 
 ```text
-PANEL VERDICT: ADJUST (agreement: SPLIT — opus=ADJUST, codex=PROCEED)
+PANEL VERDICT: ADJUST (agreement: SPLIT — codex-astra=ADJUST, carbon=PROCEED)
 NOTE: Advisors disagreed. Weigh concrete path:line evidence below before acting.
 
-=== [1/2] opus (claude:opus · 14210 ms · verdict=ADJUST) ===
+=== [1/2] codex-astra (codex:gpt-6.2-astra · 14210 ms · verdict=ADJUST) ===
 VERDICT: ADJUST
 FINDINGS:
 - [DESIGN.md:54] Timeout exit path leaves stale lock if parent receives SIGKILL.
@@ -72,7 +72,7 @@ IGNORE_IF: Claims are already written atomically with O_EXCL.
 With the default `approval.mode = "propose"`, typing `summon review` at an interactive shell prompt runs immediately and logs an implicit `approved` decision. Agent calls, scripts, and piped commands hold with a 0-token proposal (`prop_...`) showing the reason (`held:`) until you confirm or skip. Pass `--propose` to preview a proposal from your shell.
 
 ```bash
-# Preview a proposal routed by file path and prompt keywords (0 tokens spent)
+# Preview a proposal (0 tokens spent)
 summon review --propose --plan PLAN.md "Check failure modes and missing tests"
 
 # Execute as proposed, retarget to specific advisor(s), or decline
@@ -101,7 +101,7 @@ Pass `-y` when invoking `summon` directly from your shell or when you explicitly
 
 ```bash
 # Single-pass plan review (--plan defaults to --no-tools for low token cost)
-summon review -y --to opus,codex --plan DESIGN.md "Stress-test single-writer invariants"
+summon review -y --to fable,codex-astra --plan DESIGN.md "Stress-test single-writer invariants"
 
 # Allow advisors to inspect files in the repository using read-only tools
 summon review -y --topic infra --with-tools --plan DESIGN.md "Verify callers match the spec"
@@ -121,9 +121,9 @@ Symlink `skills/summon` into your agent's skills directory so the agent knows wh
 
 | Agent | Skill link destination | Example prompt |
 | --- | --- | --- |
-| Claude Code | `~/.claude/skills/summon` | `/summon Ask opus and codex to review DESIGN.md` |
-| Antigravity | `~/.gemini/config/skills/summon` | `/summon Ask opus and codex to review DESIGN.md` |
-| Codex | `~/.agents/skills/summon` | `$summon Ask opus and codex to review DESIGN.md` |
+| Claude Code | `~/.claude/skills/summon` | `/summon Ask fable and codex-astra to review DESIGN.md` |
+| Antigravity | `~/.gemini/config/skills/summon` | `/summon Ask fable and codex-astra to review DESIGN.md` |
+| Codex | `~/.agents/skills/summon` | `$summon Ask fable and codex-astra to review DESIGN.md` |
 
 ### CLI Surface
 
@@ -148,7 +148,7 @@ Key flags: `-y/--yes` (skip proposal), `--topic <route>`, `--to <a[,b]>`, `--pla
 
 All advisor profiles, routes, and caps live in `~/.config/summon/config.toml` (see [config.example.toml](config.example.toml)). Adding or changing a route requires no code changes.
 
-- **Task routing and fanout:** Routes match by `--topic`, tool names, file path globs, and keywords. Set `fanout = 2` (or higher) on a route to consult multiple advisors in parallel.
+- **Task routing and fanout:** The built-in routes are roles, matched by `--topic` or alias: `oracle` (Fable), `critic` (`codex-astra` + `carbon`), `prose` (`neon`), `computer-use` (`codex`). A config file can also match by tool names, file path globs, and keywords. Set `fanout = 2` (or higher) on a route to consult multiple advisors in parallel.
 - **Cross-family self-exclusion:** Advisors skip matching callers via `skip_callers` and `skip_models`, so an agent does not advise itself unless you pass `--to`. Set `skip_callers = []` on a profile to allow same-CLI cross-model reviews filtered only by `skip_models`.
 - **Subscription auth and nested-call protection:** `claude` subprocesses strip ambient `ANTHROPIC_API_KEY` (avoiding accidental per-token API billing) and set `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`. Every advisor subprocess receives `ADVISE_DEPTH=1` to prevent recursion.
 - **Rolling quota caps:** `summon` computes `budget.max_calls_per_hour` and per-advisor `max_calls_per_5h` from `events.jsonl`. When a primary advisor hits its 5-hour cap, routing falls back to the next eligible advisor.

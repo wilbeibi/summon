@@ -1,112 +1,125 @@
-# Example configuration for summon.
-# Copy to ~/.config/summon/config.toml and adjust [advisors.*] to match the
-# CLIs and models available on your machine.
+# Example configuration for summon: the built-in defaults, spelled out.
+# Copy to ~/.config/summon/config.toml and adjust. A config file replaces the
+# defaults entirely; it is not merged with them.
 #
-# Set skip_callers = [] on an advisor profile if you want same-CLI cross-model
-# reviews (self-exclusion then matches only on skip_models).
+# skip_callers excludes an advisor whenever the caller runs that CLI;
+# skip_models excludes it only when the caller reports a matching model.
+# Fable uses skip_models alone so a Claude Code caller on Opus still reaches it.
 
 version = 1
 
 [defaults]
-advisors = ["opus", "codex", "gemini"]
+advisors = ["fable", "codex-astra", "carbon"]
 timeout_seconds = 90
 
 [approval]
-# "propose" = agent summons emit a 0-token proposal for you to confirm/skip (-y bypasses).
-# "auto"    = execute consultations immediately without asking first.
 mode = "propose"
 
 [budget]
 max_calls_per_hour = 12
 
 [classifier]
-# Optional fallback classifier when deterministic route matchers miss ("off" | "jev").
 mode = "off"
 model = "jev-latest"
 min_confidence = 0.55
 timeout_seconds = 2.0
 
 [stop_gate]
-# Opt-in completion review hook (`summon hook stop`). Keep false until ready.
 enabled = false
 min_edited_files = 2
 review_unverified_edits = true
 review_tail_failures = true
 timeout_seconds = 75
 
-[advisors.opus]
+[advisors.fable]
 runner = "claude"
-model = "opus"
+model = "fable"
 effort = "high"
-skip_callers = ["claude"]
-skip_models = ["*opus*"]
-timeout_seconds = 90
+skip_callers = []
+skip_models = ["*fable*"]
+timeout_seconds = 180
 max_calls_per_5h = 10
 
 [advisors.codex]
 runner = "codex"
-model = "gpt-5.4"
+model = "gpt-6.2-sol"
 effort = "high"
 skip_callers = ["codex"]
 skip_models = []
 timeout_seconds = 90
 max_calls_per_5h = 15
 
-[advisors.gemini]
+[advisors.codex-astra]
+runner = "codex"
+model = "gpt-6.2-astra"
+effort = "high"
+skip_callers = ["codex"]
+skip_models = []
+timeout_seconds = 180
+max_calls_per_5h = 15
+
+[advisors.carbon]
 runner = "agy"
-model = "gemini-2.5-pro"
+model = "gemini-4-carbon"
 effort = "high"
 skip_callers = ["agy"]
-skip_models = ["*gemini-2.5-pro*"]
+skip_models = []
+timeout_seconds = 180
+max_calls_per_5h = 15
+
+[advisors.neon]
+runner = "agy"
+model = "gemini-4-neon"
+effort = "high"
+skip_callers = ["agy"]
+skip_models = []
 timeout_seconds = 180
 max_calls_per_5h = 15
 
 [[routes]]
-name = "plan"
-aliases = ["experiment", "exp", "proposal", "ablation", "research", "prd", "requirements", "rfc"]
-description = "Upfront architecture plans, RFCs/PRDs, experiment design, ablations, and eval methodology (parallel panel)"
+name = "oracle"
+aliases = ["plan", "infra", "design", "architecture", "rfc", "prd", "stuck", "debug"]
+description = "Deep reasoning before an approach crystallizes, when stuck, or before declaring done"
 callers = []
-advisors = ["opus", "codex", "gemini"]
+advisors = ["fable"]
+fanout = 1
+tools = []
+paths = []
+keywords = []
+focus = "Challenge problem framing and layer ownership, check single-writer invariants and state-machine exits, propose simpler mechanisms, and name concrete falsifiable checks."
+
+[[routes]]
+name = "critic"
+aliases = ["adversarial", "red-team", "stress-test", "review"]
+description = "Adversarial review by two advisors from different providers, independently"
+callers = []
+advisors = ["codex-astra", "carbon"]
 fanout = 2
 tools = []
-paths = ["**/PLAN.md", "**/implementation_plan.md", "**/RFC*.md", "**/PRD*.md"]
-keywords = ["experiment", "ablation", "hypothesis", "plan review", "tradeoff", "prd", "rfc"]
-focus = "Challenge problem framing, single-writer state ownership, propose simpler mechanisms or stronger controls, and name concrete falsifiable checks before implementation begins."
+paths = []
+keywords = []
+focus = "Assume the work is wrong and find where: missed failure paths, unproven premises, invariants a crash or retry breaks. Cite path:line for every finding."
+
+[[routes]]
+name = "prose"
+aliases = ["writing", "docs", "copy", "text", "polish"]
+description = "Writing and polishing text: structure, rhythm, concision, wording"
+callers = []
+advisors = ["neon"]
+fanout = 1
+tools = []
+paths = []
+keywords = []
+focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."
 
 [[routes]]
 name = "computer-use"
 aliases = ["cua", "gui", "browser", "ui-automation"]
 description = "GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
 callers = ["agy", "claude"]
-advisors = ["codex", "gemini"]
+advisors = ["codex"]
 fanout = 1
-# Uncomment to allow unsandboxed desktop/GUI access during `summon run --topic computer-use`:
-# run_access = "full"
-tools = ["*computer*", "*browser*", "*playwright*", "*screencapture*"]
-paths = ["**/browser*", "**/e2e/**"]
-keywords = ["computer use", "computer-use", "playwright", "osascript", "applescript", "screenshot", "ui automation"]
+tools = []
+paths = []
+keywords = []
 focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."
-
-[[routes]]
-name = "infra"
-aliases = ["systems", "arch", "architecture", "design"]
-description = "Systems and infrastructure design, state machines, daemons, launchd/systemd, networking, storage, concurrency, hooks, CLI contracts"
-callers = []
-advisors = ["opus", "codex", "gemini"]
-fanout = 1
-tools = []
-paths = ["**/DESIGN.md", "**/SPEC.md", "**/ARCH.md", "**/launchd/**", "**/systemd/**", "**/Dockerfile*", "**/*.service", "**/*.plist"]
-keywords = ["infra", "architecture", "state machine", "single writer", "invariant", "daemon", "launchd", "systemd", "concurrency", "race condition", "rollout"]
-focus = "Check layer ownership, single-writer invariants, state-machine exits (failures/timeouts/crashes), idempotent rerun convergence, and rollout compatibility."
-
-[[routes]]
-name = "prose"
-aliases = ["writing", "docs", "copy", "text"]
-description = "Prose writing, essays, blog posts, documentation clarity, wording, and tone polish"
-callers = []
-advisors = ["gemini", "opus", "codex"]
-fanout = 1
-tools = []
-paths = ["**/README.md", "**/docs/**/*.md", "**/blog/**"]
-keywords = ["prose", "writing", "essay", "blog", "tone", "wording", "polish", "rewrite"]
-focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."

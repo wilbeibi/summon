@@ -22,7 +22,7 @@ Every architectural choice in `summon` rests on explicit systems-design principl
   - *Multiplexers*: Keep `summon` as a plain CLI usable identically in SSH, tmux, or bare shells without terminal-viewport scraping.
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
   - Code implements routing evaluation, context bundling, sandboxed process execution, hook protocol translation, and atomic deduplication.
-  - Task domains (`computer-use`, `infra`, `prose`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`). Adding or retargeting a domain requires zero code edits.
+  - Routes (`oracle`, `critic`, `prose`, `computer-use`, ...), caller filters, keyword/path/tool matchers, and advisor fallback chains live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`). Adding or retargeting a domain requires zero code edits.
 - **Single writer (`single writer`)**:
   - During `summon review`, only the caller mutates the workspace; every advisor runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`edit_file`/`run_command` denied).
   - During `summon run` (delegated action, e.g. computer-use or bounded edits), `summon` enforces `fanout = 1` and blocks the caller until the delegated executor returns, so only one writer holds workspace or GUI focus at a time. Unsandboxed host access (`access = "full"`) is disabled by default and requires explicit `run_access = "full"` opt-in in `config.toml`.
@@ -74,7 +74,7 @@ Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-
 1. **Nested-advisor suppression**: `claude` subprocesses receive `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` so an advisor call never triggers inner `/advisor` calls.
 2. **Plan-focused light mode (`--plan <file>` / `--no-tools`)**: Reviewing a written plan (`--plan DESIGN.md`) sends only the plan document, user goal, and compact Git status with repo-crawling tools disabled by default (`--no-tools`), completing in a single forward pass (~3-5k input tokens per model) instead of multi-turn repo crawling.
 3. **Rolling window caps (`[budget]`)**: `events.jsonl` acts as the single source of truth for per-advisor (`max_calls_per_5h`) and global (`max_calls_per_hour`) rolling call caps. When the primary advisor hits its cap, routing automatically falls back to the next eligible advisor in the route (or stops with a clear budget message).
-4. **Targeted multi-advisor fan-out (`fanout = 2` / `--to opus,codex`)**: Parallel consultation across multiple advisors (for example, `opus` + `codex` reviewing an experiment or architecture plan before execution) runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` vs `SPLIT` lattice) at zero extra LLM synthesis cost.
+4. **Targeted multi-advisor fan-out (`fanout = 2` / `--to fable,codex-astra`)**: Parallel consultation across multiple advisors (for example, `codex-astra` + `carbon` reviewing an experiment or architecture plan before execution) runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` vs `SPLIT` lattice) at zero extra LLM synthesis cost.
 
 ### Failure and Edge-Case Walk
 

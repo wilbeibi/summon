@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ if str(ROOT) not in sys.path:
 
 from summon.adapters import detect_caller_from_env, get_adapter, parent_is_interactive_shell  # noqa: E402
 from summon.bundle import collect_git_summary, parse_catchup_markdown  # noqa: E402
-from summon.config import ConfigError, load_config, parse_config  # noqa: E402
+from summon.config import DEFAULT_CONFIG_TOML, ConfigError, load_config, parse_config  # noqa: E402
 from summon.engine import run_advisor  # noqa: E402
 from summon.hook import handle_stop_hook, should_trigger_stop_review  # noqa: E402
 from summon.ledger import Ledger  # noqa: E402
@@ -73,10 +74,10 @@ fanout = 2
 
 class RoutingContractTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.cfg = load_config(ROOT / "config.example.toml")
+        self.cfg = load_config(ROOT / "tests" / "fixtures" / "keyword-routes.toml")
 
     def test_task_domain_routing_self_exclusion_and_fanout_table(self) -> None:
-        # Oracle: SPEC.md Section 2 & 3 (plan fanout=2, cross-family self-exclusion, path/tool/keyword routing, budget fallback).
+        # Oracle: SPEC.md Section 3 against tests/fixtures/keyword-routes.toml (plan fanout=2, cross-family self-exclusion, path/tool/keyword routing, budget fallback).
         cases = [
             (
                 "agy_experiment_plan_gets_opus_and_codex_panel",
@@ -189,7 +190,7 @@ class RoutingContractTests(unittest.TestCase):
 
     def test_jev_classifier_fallback_and_confidence_gate(self) -> None:
         # Oracle: SPEC.md Section 3 (Jev Choice used only on deterministic miss, gated by min_confidence, fails open).
-        toml_text = (ROOT / "config.example.toml").read_text(encoding="utf-8").replace('mode = "off"', 'mode = "jev"')
+        toml_text = (ROOT / "tests" / "fixtures" / "keyword-routes.toml").read_text(encoding="utf-8").replace('mode = "off"', 'mode = "jev"')
         cfg = parse_config(toml_text)
 
         def fake_jev_high(url: str, headers: dict, payload: dict, timeout: float) -> dict:
@@ -230,7 +231,7 @@ class RoutingContractTests(unittest.TestCase):
 
 class RunnerCostAndIsolationTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.cfg = load_config(ROOT / "config.example.toml")
+        self.cfg = load_config(ROOT / "tests" / "fixtures" / "keyword-routes.toml")
 
     def test_runner_cli_invariants_auth_nested_advisor_off_and_no_tools_mode(self) -> None:
         # Oracle: DESIGN.md Invariants 1-3 & Cost Discipline (strip ANTHROPIC_API_KEY, disable nested /advisor, --no-tools).
@@ -365,7 +366,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
                         "CALLS": str(case / "calls"),
                     } | caller_env
                     env["SUMMON_CONFIG_DIR"] = str(root / env["SUMMON_CONFIG_DIR"])
-                    line = shlex.join([BIN_SUMMON, "--json", "review", "--to", "opus", *flags, "Review the plan"])
+                    line = shlex.join([BIN_SUMMON, "--json", "review", "--to", "fable", *flags, "Review the plan"])
                     line += f" > {shlex.quote(str(case / 'out.json'))}"
                     if launcher == "prompt < file":
                         line += " < /dev/null"
@@ -458,7 +459,7 @@ class ProposeConfirmAndParallelPanelTests(unittest.TestCase):
             cfg_dir = tmp_path / "cfg"
             cfg_dir.mkdir()
             (cfg_dir / "config.toml").write_text(
-                (ROOT / "config.example.toml").read_text(encoding="utf-8"),
+                (ROOT / "tests" / "fixtures" / "keyword-routes.toml").read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
             plan_file = tmp_path / "PLAN.md"
@@ -614,7 +615,7 @@ AssertionError: boom
         self.assertEqual(facts.tail_consecutive_failures, 1)
 
     def test_dirty_git_repo_on_readonly_turn_does_not_trigger_stop_and_marks_preexisting(self) -> None:
-        cfg = load_config(ROOT / "config.example.toml")
+        cfg = load_config(ROOT / "tests" / "fixtures" / "keyword-routes.toml")
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
             subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp, check=True)
@@ -669,7 +670,7 @@ Read unrelated.txt only
 
 class StopHookAndCliBoundaryTests(unittest.TestCase):
     def setUp(self) -> None:
-        base = load_config(ROOT / "config.example.toml")
+        base = load_config(ROOT / "tests" / "fixtures" / "keyword-routes.toml")
         self.cfg = replace(base, stop_gate=replace(base.stop_gate, enabled=True))
 
     def _write_unverified_edit_transcript(self, folder: Path) -> Path:
@@ -751,6 +752,7 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
             env["SUMMON_STATE_DIR"] = tmp
             env["SUMMON_CONFIG_DIR"] = tmp
             env.pop("ADVISE_DEPTH", None)
+            shutil.copy(ROOT / "tests" / "fixtures" / "keyword-routes.toml", Path(tmp) / "config.toml")
 
             r1 = subprocess.run(
                 [BIN_SUMMON, "--json", "route", "--caller", "agy", "Use AppleScript to focus Safari"],
@@ -844,6 +846,64 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
             self.assertFalse(fail_data["ok"])
             agy_check = next(c for c in fail_data["checks"] if c["check"] == "agy_bin")
             self.assertFalse(agy_check["ok"])
+
+    def test_example_config_spells_out_the_built_in_defaults(self) -> None:
+        # Oracle: SPEC.md Section 2 says config.example.toml is the built-in defaults spelled out.
+        example = load_config(ROOT / "config.example.toml")
+        defaults = parse_config(DEFAULT_CONFIG_TOML, source_path=None)
+        self.assertEqual(example.advisors, defaults.advisors)
+        self.assertEqual(example.routes, defaults.routes)
+        self.assertEqual(example.default_advisors, defaults.default_advisors)
+
+    def test_built_in_roles_route_by_topic_and_exclude_fable_by_model(self) -> None:
+        # Oracle: SPEC.md Section 2 roles; Fable is skipped only when the caller reports a Fable model.
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "SUMMON_CONFIG_DIR": tmp, "SUMMON_STATE_DIR": tmp}
+            cases = [
+                (["--topic", "oracle", "--model-hint", "claude-opus-5-5"], ["fable"]),
+                (["--topic", "plan", "--model-hint", "claude-fable-5-2"], ["codex-astra"]),
+                (["--topic", "adversarial"], ["codex-astra", "carbon"]),
+                (["--topic", "prose"], ["neon"]),
+            ]
+            for flags, want in cases:
+                with self.subTest(flags=flags):
+                    run = subprocess.run(
+                        [sys.executable, BIN_SUMMON, "--json", "route", "--caller", "claude", *flags, "x"],
+                        capture_output=True, text=True, env=env, check=True,
+                    )
+                    self.assertEqual(json.loads(run.stdout)["advisors"], want)
+
+    def test_doctor_fails_an_agy_model_that_agy_does_not_offer(self) -> None:
+        # Oracle: `agy models` prints "<id>\t<label>" rows whose ids carry an effort tier; a bare family name counts.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "agy").write_text(
+                "#!/bin/sh\necho 'Fetching available models...'\nprintf 'gemini-4-carbon-high\\tGemini 4 Carbon (High)\\n'\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "agy").chmod(0o755)
+            env = {
+                "HOME": str(tmp_path),
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "SUMMON_STATE_DIR": str(tmp_path / "state"),
+                "SUMMON_NO_UPDATE_CHECK": "1",
+            }
+            for model, want_ok in (("gemini-4-carbon", True), ("gemini-4-carbon-high", True), ("gemini-2.5-pro", False)):
+                with self.subTest(model=model):
+                    cfg = tmp_path / "agy.toml"
+                    cfg.write_text(
+                        f'[defaults]\nadvisors = ["a"]\n\n[advisors.a]\nrunner = "agy"\nmodel = "{model}"\n',
+                        encoding="utf-8",
+                    )
+                    run = subprocess.run(
+                        [sys.executable, BIN_SUMMON, "--json", "--config", str(cfg), "doctor"],
+                        capture_output=True, text=True, env=env,
+                    )
+                    checks = {c["check"]: c for c in json.loads(run.stdout)["checks"]}
+                    self.assertEqual(checks["agy_models"]["ok"], want_ok, checks["agy_models"])
+                    self.assertEqual(run.returncode, 0 if want_ok else 1)
 
     def test_stop_hook_enforces_hourly_budget_cap_fail_open(self) -> None:
         # Oracle: DESIGN.md Cost Discipline & Invariant 4 (Stop hook honors budget.max_calls_per_hour and fails open).
@@ -997,7 +1057,7 @@ class StopHookAndCliBoundaryTests(unittest.TestCase):
 
 class DelegatedRunContractTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.cfg = load_config(ROOT / "config.example.toml")
+        self.cfg = load_config(ROOT / "tests" / "fixtures" / "keyword-routes.toml")
 
     def test_adapter_access_modes_map_to_native_cli_flags(self) -> None:
         # Oracle: SPEC.md Section 6 & DESIGN.md Invariant 2 (workspace vs full access flags; claude always strips API key).
@@ -1036,7 +1096,7 @@ class DelegatedRunContractTests(unittest.TestCase):
             state_dir = tmp_path / "state"
             cfg_dir = tmp_path / "cfg"
             cfg_dir.mkdir()
-            raw_cfg = (ROOT / "config.example.toml").read_text(encoding="utf-8")
+            raw_cfg = (ROOT / "tests" / "fixtures" / "keyword-routes.toml").read_text(encoding="utf-8")
             (cfg_dir / "config.toml").write_text(
                 raw_cfg.replace('# run_access = "full"', 'run_access = "full"'),
                 encoding="utf-8",

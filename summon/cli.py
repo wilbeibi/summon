@@ -55,7 +55,7 @@ Examples:
   summon skip prop_20261201T173000Z_a1b2c3 --reason "trivial config tweak"
 
   # Run immediately (-y bypasses propose gate)
-  summon review -y --to opus,codex --plan DESIGN.md "Stress-test invariants and cost caps"
+  summon review -y --to fable,codex-astra --plan DESIGN.md "Stress-test invariants and cost caps"
 
 Subcommands:
   review    Propose or run read-only single/parallel review (default)
@@ -139,8 +139,8 @@ def _extract_global_flags(argv: list[str]) -> tuple[dict[str, Any], list[str]]:
 
 def _add_query_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("question", nargs="*", help="Question or review focus for the advisor")
-    p.add_argument("--topic", help="Task domain route or alias (e.g. plan, experiment, computer-use, infra, prose)")
-    p.add_argument("--to", action="append", default=[], help="Advisor ID(s), comma-separated or repeatable (e.g. opus,codex)")
+    p.add_argument("--topic", help="Task domain route or alias (e.g. oracle, critic, prose, computer-use, or an alias such as plan or adversarial)")
+    p.add_argument("--to", action="append", default=[], help="Advisor ID(s), comma-separated or repeatable (e.g. fable,codex-astra)")
     p.add_argument("--plan", default="", help="Path to plan Markdown file (uses compact low-cost single-pass bundle)")
     p.add_argument("--reconcile", default="", help="Primary empirical evidence resolving a conflict with prior advice")
     p.add_argument("--caller", default="", help="Override auto-detected caller (agy, claude, codex, human)")
@@ -678,7 +678,7 @@ def _cmd_run(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger)
 def _cmd_confirm(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
     p = argparse.ArgumentParser(prog="summon confirm", add_help=False)
     p.add_argument("proposal_id", help="Proposal ID from `summon` (e.g. prop_...)")
-    p.add_argument("--to", action="append", default=[], help="Override target advisor(s), e.g. --to codex or --to opus,codex")
+    p.add_argument("--to", action="append", default=[], help="Override target advisor(s), e.g. --to codex or --to fable,codex-astra")
     p.add_argument("--no-tools", action="store_true", help="Force single-pass mode without repo tools (review only)")
     p.add_argument("--with-tools", action="store_true", help="Enable read-only repo tools (review only)")
     p.add_argument("--access", default="", choices=["", "workspace", "full"], help="Override execution access policy (run only)")
@@ -875,6 +875,9 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
         checks.append(check)
         if ready:
             ready_runners += 1
+            models = {spec.model for spec in config.advisors.values() if spec.runner == runner}
+            if (model_check := ADAPTERS[runner].check_models(models)) is not None:
+                checks.append(model_check)
 
     if ready_runners == 0:
         checks.append(

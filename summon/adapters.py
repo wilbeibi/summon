@@ -108,6 +108,10 @@ class HarnessAdapter:
     def check_health(self, *, strict: bool) -> tuple[DoctorCheck, bool]:
         raise NotImplementedError
 
+    def check_models(self, models: set[str]) -> DoctorCheck | None:
+        """Confirm configured model names exist, for CLIs that can list them; None means no list to check."""
+        return None
+
     def build_command(
         self,
         advisor: AdvisorSpec,
@@ -388,6 +392,24 @@ class AgyAdapter(HarnessAdapter):
         if os.path.isfile(bin_path):
             return DoctorCheck("agy_bin", True, f"found {bin_path}"), True
         return self._missing_bin_check("agy_bin", "Antigravity CLI (`agy`)", strict=strict)
+
+    def check_models(self, models: set[str]) -> DoctorCheck | None:
+        try:
+            proc = subprocess.run([self.find_bin(), "models"], capture_output=True, text=True, timeout=20)
+        except Exception as exc:
+            return DoctorCheck("agy_models", True, f"could not check: {exc}")
+        # Each line is "<id>\t<label>"; ids carry the effort tier ("gemini-4-carbon-high"),
+        # and agy also accepts the bare family ("gemini-4-carbon") together with --effort.
+        listed = {line.split("\t")[0].strip() for line in proc.stdout.splitlines() if "\t" in line}
+        if proc.returncode != 0 or not listed:
+            return DoctorCheck("agy_models", True, "could not check: `agy models` listed nothing")
+        unknown = sorted(m for m in models if not any(i == m or i.startswith(m + "-") for i in listed))
+        if unknown:
+            return DoctorCheck(
+                "agy_models", False, f"not offered by agy: {', '.join(unknown)}",
+                fix="Pick a model from `agy models` and update config.toml.",
+            )
+        return DoctorCheck("agy_models", True, f"agy offers {', '.join(sorted(models))}")
 
     def build_command(
         self,
