@@ -6,7 +6,7 @@
   <img src="assets/summon-banner.png" alt="A coding-agent operator pulls the rope of an overhead brass bell beside a drafting table to summon two advisor sprites from other models" width="760">
 </p>
 
-Any coding agent (`claude`, `codex`, `agy`) calls another model for a read-only review or a single-writer handoff on your existing CLI subscriptions. You never run `summon` by hand: type `/summon` or `$summon`, or approve your agent's 0-token proposal.
+Any coding agent (`claude`, `codex`, `agy`) asks another model family for a read-only review on your existing CLI subscriptions. You decide when: type `/summon` or `$summon`, or say yes when your agent suggests a review. The skill tells agents to ask first.
 
 ```text
 You:   /summon Run critic on DESIGN.md before I implement the claim lock
@@ -51,25 +51,27 @@ summon doctor
 | `oracle` | `/summon Check DESIGN.md for failure modes` | One reasoning model challenges your plan or debugging loop. |
 | `critic` | `/summon Run critic on DESIGN.md` | Two providers review in parallel and cite `path:line`. |
 | `prose` | `/summon Polish README.md` | Tightens structure and wording. |
-| `summon run` | `/summon Use codex to fix e2e/login.spec.ts` | Hands one GUI or code task to a single blocking CLI. |
+
+## Collecting Failures
+
+summon keeps an append-only ledger so you can see where reviews did not help and where one was missing:
+
+- Each consultation row stores the question and every advisor's answer.
+- `summon rate <advice_id> useful|noise` marks whether advice changed what was done.
+- `summon miss "<what happened>"` records a review that should have happened.
+- `summon hook stop`, if registered as a Stop hook, flags turns that edited files without verification or ended on failures. It never blocks and never calls an advisor.
+- `summon log --failures` lists noise-rated advice, recorded misses, and sessions with flagged turns but no consultation.
 
 ## Preset Config
 
 High-ROI knobs from [config.example.toml](config.example.toml) (`~/.config/summon/config.toml` overrides defaults):
 
 ```toml
-[approval]
-mode = "propose"                  # agent calls cost 0 tokens until you confirm
-
-[budget]
-max_calls_per_hour = 12           # rolling cap; 5h advisor caps fall back automatically
-
 [advisors.fable]
 runner = "claude"
 model = "fable"
 skip_callers = []                 # let Claude (e.g. Opus) summon Fable
 skip_models = ["*fable*"]         # never self-advise
-max_calls_per_5h = 10
 
 [[routes]]
 name = "critic"
@@ -79,10 +81,10 @@ fanout = 2                        # parallel two-provider panel
 
 ## Limitations
 
-- **Single writer:** Reviews are read-only; `summon run` blocks on one executor (no parallel editing).
-- **Subscriptions only:** Wraps local CLIs, strips `ANTHROPIC_API_KEY`, caps 1h/5h calls (no API proxy).
+- **Read-only:** Advisors run under each CLI's read-only flags. summon does not hand off edits; use your agent's own subagents for that.
+- **You trigger it:** No automatic escalation. The Stop hook only records candidates for `summon log --failures`.
+- **Subscriptions only:** Wraps local CLIs and strips `ANTHROPIC_API_KEY` (no API proxy, no call caps).
 - **POSIX only:** macOS & Linux; Python 3.11+ stdlib, no daemon, no native Windows.
-- **Auto-checker on roadmap (unverified):** The turn-end stop hook (`stop_gate`) is off by default and not yet verified in daily use; automatic escalation gating is deferred until enough rated logs exist ([#2](https://github.com/wilbeibi/summon/issues/2)).
 
 ## Details
 

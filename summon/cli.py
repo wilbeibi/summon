@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
 import difflib
 import json
 import os
@@ -20,56 +19,41 @@ from .adapters import (
     DoctorCheck,
     collect_turn_facts,
     detect_caller_from_env,
-    parent_is_interactive_shell,
 )
 from .bundle import CallerIdentity, TurnFacts
 from .config import Config, ConfigError, config_dir, load_config
-from .engine import (
-    ConsultRequest,
-    PanelResult,
-    build_bundle_and_contract,
-    enforce_budget,
-    execute_consultation,
-    propose_consultation,
-    resolve_run_access,
-)
+from .engine import ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation
+from .failures import collect_failures
 from .hook import handle_stop_hook
 from .ledger import Ledger
 from .router import RouteDecision, RoutingContext, RoutingError, parse_target_list, resolve_route
 
-SUBCOMMANDS = ("review", "ask", "run", "confirm", "skip", "route", "routes", "budget", "hook", "doctor", "log", "rate", "gc")
+SUBCOMMANDS = ("review", "ask", "route", "routes", "hook", "doctor", "log", "rate", "miss")
 
 TOP_HELP = """\
-summon - task-routed cross-model review and delegated execution for coding agents
+summon - ask another model family for a read-only review
 
 Examples:
-  # Propose a read-only parallel review on a plan (0 tokens until confirmed)
-  summon review --propose --topic plan --plan PLAN.md "Check invariants and simpler alternatives"
+  # Ask the oracle route (Fable by default) about a plan, single pass
+  summon review --topic plan --plan PLAN.md "Check invariants and simpler alternatives"
 
-  # Propose delegating a single-writer action (e.g. computer-use to codex)
-  summon run --topic computer-use "Click Export in Safari and verify ~/Downloads/report.csv"
+  # Ask two named advisors in parallel
+  summon review --to fable,codex-astra "Stress-test the retry logic in queue.py"
 
-  # Confirm, retarget, or skip a pending proposal
-  summon confirm prop_20261201T173000Z_a1b2c3
-  summon confirm prop_20261201T173000Z_a1b2c3 --to codex
-  summon skip prop_20261201T173000Z_a1b2c3 --reason "trivial config tweak"
-
-  # Run immediately (-y bypasses propose gate)
-  summon review -y --to fable,codex-astra --plan DESIGN.md "Stress-test invariants and cost caps"
+  # Record what happened afterwards
+  summon rate adv_20261219T101500Z_a1b2c3 noise --note "user: already handled by the claim file"
+  summon miss "user: a review would have caught the stale lock before the deploy"
+  summon log --failures
 
 Subcommands:
-  review    Propose or run read-only single/parallel review (default)
-  run       Propose or run single-writer delegated execution (e.g. computer-use)
-  confirm   Approve (or retarget with --to) a proposal and execute it
-  skip      Reject a proposal and record negative training label
-  route     Dry-run task routing and rolling budget checks
-  routes    List configured task routes, fanout, and advisor caps
-  budget    Inspect rolling 1h / 5h advisor call usage vs caps
-  hook      Run lifecycle hook integration (`summon hook stop`)
+  review    Run a read-only single or parallel review (default)
+  route     Show which advisors a review would call, without calling them
+  routes    List configured task routes, fanout, and advisor profiles
+  hook      Stop-hook recorder (`summon hook stop`); flags turns, never blocks
   doctor    Verify subscription auth modes, CLI binaries, and config
-  log       Show recent proposals, decisions, consultations, and ratings
-  rate      Record post-hoc quality rating (`summon rate <advice_id> useful|noise`)
-  gc        Remove stale Stop-hook claim files (`summon gc --days 7`)
+  log       Show recent consultations, ratings, and misses (`--failures` for the failure report)
+  rate      Record whether advice helped (`summon rate <advice_id> useful|noise`)
+  miss      Record a consultation that should have happened (`summon miss "<what happened>"`)
 
 Global options:
   -c, --config <path>   Path to config.toml (default: ~/.config/summon/config.toml)
@@ -151,19 +135,6 @@ def _add_query_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--path", action="append", default=[], dest="paths", help="Record a file path touched in this turn (repeatable)")
 
 
-def _why_not_typed_by_a_person(detected: CallerIdentity, identity: CallerIdentity) -> str:
-    """Return "" when a person typed this command at a shell prompt, otherwise the missing evidence."""
-    if detected.caller != "human":
-        return f"called from {detected.caller}"
-    if identity.caller != "human":
-        return f"--caller {identity.caller}"
-    if not sys.stdin.isatty():
-        return "stdin is not a terminal"
-    if not parent_is_interactive_shell():
-        return "not started from an interactive shell prompt; if you typed this yourself, rerun with -y"
-    return ""
-
-
 def _resolve_caller_and_facts(
     args: argparse.Namespace,
     detected: CallerIdentity,
@@ -197,15 +168,13 @@ def _resolve_caller_and_facts(
     return identity, facts
 
 
-def _print_panel_result(panel: PanelResult, decision: RouteDecision, g: dict[str, Any], *, action: str = "review", proposal_id: str = "") -> int:
+def _print_panel_result(panel: PanelResult, decision: RouteDecision, g: dict[str, Any]) -> int:
     all_failed = panel.agreement == "ERROR"
     if g["json"]:
         print(
             json.dumps(
                 {
-                    "action": action,
                     "panel_id": panel.panel_id,
-                    "proposal_id": proposal_id or None,
                     "route": decision.route_name,
                     "matched_by": decision.matched_by,
                     "advisors": list(decision.advisor_ids),
@@ -239,107 +208,26 @@ def _print_panel_result(panel: PanelResult, decision: RouteDecision, g: dict[str
 
     if not g["plain"]:
         ids = ",".join(r.advice_id for r in panel.results)
-        label = "status" if action == "run" else "verdict"
         _eprint(
-            f"[summon] action={action} panel={panel.panel_id} ids={ids} {label}={panel.verdict} agreement={panel.agreement} ({panel.duration_ms} ms)",
+            f"[summon] panel={panel.panel_id} ids={ids} verdict={panel.verdict} agreement={panel.agreement} ({panel.duration_ms} ms)",
             quiet=g["quiet"],
         )
     print(panel.formatted_output)
     return 0
 
 
-def _run_and_print(config: Config, ledger: Ledger, req: ConsultRequest, g: dict[str, Any]) -> int:
+def _run_and_print(ledger: Ledger, req: ConsultRequest, g: dict[str, Any]) -> int:
     adv_labels = ", ".join(f"{s.advisor_id}({s.runner}:{s.model})" for s in req.decision.advisors)
-    if req.action == "run":
-        mode_tag = f"run:{req.access}"
-    else:
-        mode_tag = "plan/no-tools" if req.access == "no_tools" else "repo-readonly"
+    mode_tag = "plan/no-tools" if req.access == "no_tools" else "repo-readonly"
     _eprint(
         f"[summon] route={req.decision.route_name} ({req.decision.matched_by}) -> [{adv_labels}] mode={mode_tag}",
         quiet=g["quiet"],
     )
-    panel = execute_consultation(config, ledger, req)
-    return _print_panel_result(panel, req.decision, g, action=req.action, proposal_id=req.proposal_id)
+    panel = execute_consultation(ledger, req)
+    return _print_panel_result(panel, req.decision, g)
 
 
-def _dispatch_with_approval(
-    config: Config,
-    ledger: Ledger,
-    req: ConsultRequest,
-    detected: CallerIdentity,
-    g: dict[str, Any],
-    *,
-    yes: bool,
-    propose: bool,
-) -> int:
-    held = "" if yes else _why_not_typed_by_a_person(detected, req.identity)
-    should_propose = propose or (config.approval.mode == "propose" and bool(held))
-    prop_id = ""
-    cur_bstat = None
-    if should_propose or config.approval.mode == "propose":
-        prop_row, cur_bstat = propose_consultation(config, ledger, req)
-        prop_id = str(prop_row["proposal_id"])
-
-    if should_propose:
-        held_reason = "" if propose else held
-        decision = req.decision
-        assert cur_bstat is not None
-        if req.action == "run":
-            cost_mode = f"run (single-writer, access={req.access})"
-        else:
-            cost_mode = "single-pass (--no-tools)" if req.access == "no_tools" else "read-only repo tools"
-        targets_str = ", ".join(
-            f"{s.advisor_id} ({s.runner}:{s.model}, {cur_bstat.calls_5h.get(s.advisor_id, 0)}/{s.max_calls_per_5h} used in 5h)"
-            for s in decision.advisors
-        )
-        if g["json"]:
-            payload: dict[str, Any] = {
-                "status": "proposal_created",
-                "proposal_id": prop_id,
-                "action": req.action,
-                "access": req.access,
-                "route": decision.route_name,
-                "matched_by": decision.matched_by,
-                "proposed_advisors": list(decision.advisor_ids),
-                "cost_mode": cost_mode,
-                "confirm_cmd": f"summon confirm {prop_id}",
-                "skip_cmd": f"summon skip {prop_id}",
-            }
-            if held_reason:
-                payload["held"] = held_reason
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
-            return 0
-
-        print(f"[summon proposal {prop_id}] APPROVAL REQUIRED (0 tokens spent)")
-        print(f"  action:   {req.action}")
-        print(f"  route:    {decision.route_name} ({decision.matched_by})")
-        print(f"  summon:   {targets_str}")
-        print(f"  mode:     {cost_mode}" + (f", plan={req.plan_path}" if req.plan_path else ""))
-        if req.question:
-            print(f"  task:     {req.question[:180]}")
-        if held_reason:
-            print(f"  held:     {held_reason}")
-        print("Ask the user to confirm before running:")
-        print(f"  Approve as-is:    summon confirm {prop_id}")
-        print(f"  Change target:    summon confirm {prop_id} --to <advisor>")
-        print(f"  Skip / decline:   summon skip {prop_id} --reason \"not needed\"")
-        return 0
-
-    if prop_id:
-        ledger.record_decision(
-            proposal_id=prop_id,
-            decision="approved",
-            proposed_advisors=req.decision.advisor_ids,
-            final_advisors=req.decision.advisor_ids,
-            route=req.decision.route_name,
-            implicit=True,
-        )
-        req = replace(req, proposal_id=prop_id)
-
-    return _run_and_print(config, ledger, req, g)
-
-
-def _cmd_route(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
+def _cmd_route(rest: list[str], g: dict[str, Any], config: Config) -> int:
     p = argparse.ArgumentParser(prog="summon route", add_help=False)
     _add_query_flags(p)
     if g["help"]:
@@ -350,18 +238,11 @@ def _cmd_route(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledge
     use_ambient = bool(ns.session) or (not question and not ns.caller and not ns.plan)
     detected = detect_caller_from_env(cwd_override=ns.cwd)
     identity, facts = _resolve_caller_and_facts(ns, detected, include_ambient_session=use_ambient)
-    prompt_text = question if question else (facts.user_requests[-1] if facts.user_requests else "")
-    bstat = ledger.budget_status(config)
     rctx = RoutingContext(
         caller=identity.caller,
         caller_model=ns.model_hint.strip() or facts.caller_model or identity.caller_model,
         explicit_to=parse_target_list(ns.to),
         explicit_topic=ns.topic,
-        tools_used=tuple(facts.tools_used),
-        paths_touched=tuple(facts.turn_edited_files + facts.turn_read_files),
-        cwd=identity.cwd,
-        prompt_text=prompt_text,
-        exhausted_advisors=bstat.exhausted_advisors,
     )
     decision = resolve_route(config, rctx)
     payload = {
@@ -376,8 +257,6 @@ def _cmd_route(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledge
         "targets": [{"id": s.advisor_id, "runner": s.runner, "model": s.model, "effort": s.effort} for s in decision.advisors],
         "candidates": list(decision.candidates),
         "skipped": list(decision.skipped),
-        "budget_skipped": list(decision.budget_skipped),
-        "approval_mode": config.approval.mode,
         "focus": decision.focus,
     }
     if g["json"]:
@@ -389,11 +268,8 @@ def _cmd_route(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledge
         print(f"route:      {decision.route_name} (matched by {decision.matched_by}, fanout={len(decision.advisors)})")
         print(f"advisors:   {adv_desc}")
         print(f"caller:     {identity.caller}" + (f" [{rctx.caller_model}]" if rctx.caller_model else ""))
-        print(f"approval:   {config.approval.mode}")
         if decision.skipped:
             print(f"skipped:    {', '.join(decision.skipped)} (self-exclusion)")
-        if decision.budget_skipped:
-            print(f"budget_cap: {', '.join(decision.budget_skipped)} (at 5h cap)")
         if decision.focus:
             print(f"focus:      {decision.focus}")
     return 0
@@ -407,16 +283,12 @@ def _cmd_routes(rest: list[str], g: dict[str, Any], config: Config) -> int:
         return 0
     data = {
         "config_source": str(config.source_path) if config.source_path else "builtin-defaults",
-        "approval_mode": config.approval.mode,
-        "max_calls_per_hour": config.budget.max_calls_per_hour,
         "defaults": list(config.default_advisors),
-        "classifier": config.classifier.mode,
         "advisors": {
             k: {
                 "runner": v.runner,
                 "model": v.model,
                 "effort": v.effort,
-                "max_calls_per_5h": v.max_calls_per_5h,
                 "skip_callers": list(v.skip_callers),
                 "skip_models": list(v.skip_models),
                 "timeout_seconds": v.timeout_seconds,
@@ -427,7 +299,6 @@ def _cmd_routes(rest: list[str], g: dict[str, Any], config: Config) -> int:
             {
                 "name": r.name,
                 "aliases": list(r.aliases),
-                "callers": list(r.callers),
                 "advisors": list(r.advisors),
                 "fanout": r.fanout,
                 "description": r.description,
@@ -440,60 +311,31 @@ def _cmd_routes(rest: list[str], g: dict[str, Any], config: Config) -> int:
         return 0
     if g["plain"]:
         for r in config.routes:
-            callers = ",".join(r.callers) if r.callers else "*"
-            print(f"{r.name}\tfanout={r.fanout}\t{callers}\t{','.join(r.advisors)}\t{r.description}")
+            print(f"{r.name}\tfanout={r.fanout}\t{','.join(r.advisors)}\t{r.description}")
         return 0
 
     src = str(config.source_path) if config.source_path else "built-in defaults"
-    print(f"Config: {src} (approval={config.approval.mode}, max_calls_per_hour={config.budget.max_calls_per_hour})\n")
+    print(f"Config: {src}\n")
     print("Task Routes:")
     for r in config.routes:
-        callers = f"callers={','.join(r.callers)}" if r.callers else "callers=any"
         aliases = f" (aliases: {', '.join(r.aliases)})" if r.aliases else ""
-        print(f"  - {r.name}{aliases}: {' -> '.join(r.advisors)} [fanout={r.fanout}, {callers}]")
+        print(f"  - {r.name}{aliases}: {' -> '.join(r.advisors)} [fanout={r.fanout}]")
         if r.description:
             print(f"      {r.description}")
     print("\nAdvisor Profiles:")
     for k, v in config.advisors.items():
-        print(f"  - {k}: runner={v.runner}, model={v.model}, effort={v.effort}, cap={v.max_calls_per_5h}/5h")
-    return 0
-
-
-def _cmd_budget(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
-    if g["help"] or rest:
-        print("Usage: summon budget [--json]\n\nShow rolling 1h and 5h advisor usage against configured caps.")
-        return 0
-    bstat = ledger.budget_status(config)
-    payload = {
-        "calls_last_1h": bstat.calls_1h,
-        "max_calls_per_hour": bstat.max_1h,
-        "over_1h_cap": bstat.over_1h,
-        "advisors_5h": {
-            k: {"used": bstat.calls_5h.get(k, 0), "max_5h": spec.max_calls_per_5h}
-            for k, spec in config.advisors.items()
-        },
-    }
-    if g["json"]:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 0
-    print(f"Global 1h window: {bstat.calls_1h}/{bstat.max_1h} calls")
-    for k, spec in config.advisors.items():
-        used = bstat.calls_5h.get(k, 0)
-        flag = " [AT CAP]" if k in bstat.exhausted_advisors else ""
-        print(f"  {k:<8} ({spec.runner}:{spec.model}): {used}/{spec.max_calls_per_5h} in last 5h{flag}")
+        print(f"  - {k}: runner={v.runner}, model={v.model}, effort={v.effort}")
     return 0
 
 
 def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
     p = argparse.ArgumentParser(prog="summon review", add_help=False)
     _add_query_flags(p)
-    p.add_argument("-y", "--yes", action="store_true", help="Execute immediately without waiting for proposal confirmation")
-    p.add_argument("--propose", action="store_true", help="Emit a 0-token confirmation proposal even if approval.mode='auto'")
     p.add_argument("--no-tools", action="store_true", help="Single-pass critique with advisor repo tools disabled (lowest cost)")
     p.add_argument("--with-tools", action="store_true", help="Enable read-only repo tools even when --plan is passed")
     p.add_argument("--timeout", type=int, default=0, help="Override advisor timeout in seconds")
     p.add_argument("--dry-run", action="store_true", help="Build context bundle and resolve route without calling advisor")
-    p.add_argument("-f", "--force", action="store_true", help="Bypass recursion and rolling budget caps")
+    p.add_argument("-f", "--force", action="store_true", help="Run even when ADVISE_DEPTH marks a nested call")
     if g["help"]:
         p.print_help()
         return 0
@@ -519,34 +361,23 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
 
     detected = detect_caller_from_env(cwd_override=ns.cwd)
     identity, facts = _resolve_caller_and_facts(ns, detected)
-    latest_user = facts.user_requests[-1] if facts.user_requests else ""
-    prompt_text = "\n".join(part for part in (question, ns.reconcile) if part).strip() or latest_user
-
-    bstat = ledger.budget_status(config)
     rctx = RoutingContext(
         caller=identity.caller,
         caller_model=ns.model_hint.strip() or facts.caller_model or identity.caller_model,
         explicit_to=parse_target_list(ns.to),
         explicit_topic=ns.topic,
-        tools_used=tuple(facts.tools_used),
-        paths_touched=tuple(facts.turn_edited_files + facts.turn_read_files),
-        cwd=identity.cwd,
-        prompt_text=prompt_text,
-        exhausted_advisors=frozenset() if ns.force else bstat.exhausted_advisors,
     )
     decision = resolve_route(config, rctx)
     req = ConsultRequest(
         identity=identity,
         facts=facts,
         decision=decision,
-        action="review",
         question=question,
         reconcile=ns.reconcile,
         plan_path=plan_path_str,
         access=access,
         timeout_override=ns.timeout,
         trigger="reconcile" if ns.reconcile.strip() else "ask:direct",
-        force=ns.force,
     )
 
     if ns.dry_run:
@@ -574,233 +405,7 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
             print(bundle)
         return 0
 
-    return _dispatch_with_approval(config, ledger, req, detected, g, yes=ns.yes, propose=ns.propose)
-
-
-def _cmd_run(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
-    p = argparse.ArgumentParser(prog="summon run", add_help=False)
-    _add_query_flags(p)
-    p.add_argument("-y", "--yes", action="store_true", help="Execute immediately without waiting for proposal confirmation")
-    p.add_argument("--propose", action="store_true", help="Emit a 0-token confirmation proposal even if approval.mode='auto'")
-    p.add_argument("--access", default="", choices=["", "workspace", "full"], help="Execution access policy (workspace|full)")
-    p.add_argument("--timeout", type=int, default=0, help="Override executor timeout in seconds")
-    p.add_argument("--dry-run", action="store_true", help="Resolve route, access policy, and bundle without calling CLI")
-    p.add_argument("-f", "--force", action="store_true", help="Bypass recursion, rolling budget caps, and run_access policy")
-    if g["help"]:
-        p.print_help()
-        return 0
-    ns = p.parse_args(rest)
-
-    depth = os.environ.get("ADVISE_DEPTH", "").strip()
-    if depth and depth != "0" and not ns.force:
-        _eprint("summon: skipped recursive call because ADVISE_DEPTH is set (pass --force to override).", g["quiet"])
-        return 0
-
-    explicit_to = parse_target_list(ns.to)
-    if len(explicit_to) > 1:
-        raise ConfigError("`summon run` accepts at most one target executor (single-writer invariant).")
-
-    task = " ".join(ns.question).strip()
-    if not task and not sys.stdin.isatty():
-        task = sys.stdin.read().strip()
-
-    plan_path_str = ""
-    if ns.plan:
-        pfile = Path(ns.plan).expanduser()
-        if not pfile.is_file():
-            raise ConfigError(f"plan file not found at {pfile}. Pass an existing file to --plan.")
-        plan_path_str = str(pfile.resolve())
-    if not task and not plan_path_str:
-        raise ConfigError("`summon run` requires a task description or `--plan <file>`.")
-
-    detected = detect_caller_from_env(cwd_override=ns.cwd)
-    identity, facts = _resolve_caller_and_facts(ns, detected)
-    bstat = ledger.budget_status(config)
-    rctx = RoutingContext(
-        caller=identity.caller,
-        caller_model=ns.model_hint.strip() or facts.caller_model or identity.caller_model,
-        explicit_to=explicit_to,
-        explicit_topic=ns.topic,
-        tools_used=tuple(facts.tools_used),
-        paths_touched=tuple(facts.turn_edited_files + facts.turn_read_files),
-        cwd=identity.cwd,
-        prompt_text=task or (facts.user_requests[-1] if facts.user_requests else ""),
-        exhausted_advisors=frozenset() if ns.force else bstat.exhausted_advisors,
-    )
-    raw_decision = resolve_route(config, rctx)
-    decision = replace(
-        raw_decision,
-        advisor_ids=(raw_decision.advisor_id,),
-        advisors=(raw_decision.advisor,),
-    )
-    access = resolve_run_access(config, decision, requested=ns.access, force=ns.force)
-    req = ConsultRequest(
-        identity=identity,
-        facts=facts,
-        decision=decision,
-        action="run",
-        question=task,
-        plan_path=plan_path_str,
-        access=access,
-        timeout_override=ns.timeout,
-        trigger="run:direct",
-        force=ns.force,
-    )
-
-    if ns.dry_run:
-        bundle, contract = build_bundle_and_contract(req)
-        if g["json"]:
-            print(
-                json.dumps(
-                    {
-                        "action": "run",
-                        "route": decision.route_name,
-                        "matched_by": decision.matched_by,
-                        "advisor": decision.advisor_id,
-                        "access": access,
-                        "contract": contract,
-                        "bundle": bundle,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
-        else:
-            print(f"# Run: {decision.route_name} ({decision.matched_by}) -> {decision.advisor_id} [access={access}]\n")
-            print(contract)
-            print()
-            print(bundle)
-        return 0
-
-    return _dispatch_with_approval(config, ledger, req, detected, g, yes=ns.yes, propose=ns.propose)
-
-
-def _cmd_confirm(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
-    p = argparse.ArgumentParser(prog="summon confirm", add_help=False)
-    p.add_argument("proposal_id", help="Proposal ID from `summon` (e.g. prop_...)")
-    p.add_argument("--to", action="append", default=[], help="Override target advisor(s), e.g. --to codex or --to fable,codex-astra")
-    p.add_argument("--no-tools", action="store_true", help="Force single-pass mode without repo tools (review only)")
-    p.add_argument("--with-tools", action="store_true", help="Enable read-only repo tools (review only)")
-    p.add_argument("--access", default="", choices=["", "workspace", "full"], help="Override execution access policy (run only)")
-    p.add_argument("--timeout", type=int, default=0, help="Override timeout in seconds")
-    p.add_argument("-f", "--force", action="store_true", help="Re-run even if already decided or at budget cap")
-    if g["help"]:
-        p.print_help()
-        return 0
-    ns = p.parse_args(rest)
-
-    prop = ledger.find_proposal(ns.proposal_id)
-    if prop is None:
-        raise ConfigError(f"proposal {ns.proposal_id!r} not found in events.jsonl. Run `summon log` to list recent proposals.")
-    full_pid = str(prop["proposal_id"])
-    existing = ledger.find_decision(full_pid)
-    if existing is not None and not ns.force:
-        raise ConfigError(
-            f"proposal {full_pid} was already decided ({existing.get('decision')}). Pass --force to run it again."
-        )
-
-    action = str(prop.get("action") or "review")
-    proposed_ids = tuple(prop.get("proposed_advisors") or ())
-    target_ids = parse_target_list(ns.to) or proposed_ids
-    if not target_ids:
-        raise ConfigError(f"proposal {full_pid} has no advisors recorded; pass `--to <advisor>`.")
-    if action == "run" and len(target_ids) > 1:
-        raise ConfigError("`summon run` proposals accept at most one target executor (single-writer invariant).")
-
-    route_name = str(prop.get("route") or "")
-    rctx = RoutingContext(
-        caller=str(prop.get("caller") or "human"),
-        caller_model=str(prop.get("caller_model") or ""),
-        explicit_to=target_ids,
-        explicit_topic=route_name if route_name not in ("explicit", "default", "") else None,
-        cwd=str(prop.get("cwd") or os.getcwd()),
-    )
-    decision = resolve_route(config, rctx)
-    attributed = replace(
-        decision,
-        route_name=route_name or decision.route_name,
-        matched_by=str(prop.get("matched_by") or decision.matched_by),
-    )
-
-    decision_label = "redirected" if decision.advisor_ids != proposed_ids else "approved"
-    identity = CallerIdentity(
-        caller=str(prop.get("caller") or "human"),
-        session_id=str(prop.get("session_id") or ""),
-        caller_model=str(prop.get("caller_model") or ""),
-        turn_key=str(prop.get("turn_key") or ""),
-        cwd=str(prop.get("cwd") or os.getcwd()),
-    )
-    plan_path_str = str(prop.get("plan_path") or "")
-    if plan_path_str and action == "review":
-        excerpt = str(prop.get("prompt_excerpt") or "").strip()
-        facts = TurnFacts(user_requests=[excerpt] if excerpt else [], caller_model=identity.caller_model)
-    else:
-        facts = collect_turn_facts(identity)
-
-    if action == "run":
-        requested_access = ns.access or str(prop.get("access") or "")
-        access = resolve_run_access(config, attributed, requested=requested_access, force=ns.force)
-    else:
-        prop_access = str(prop.get("access") or ("no_tools" if prop.get("no_tools") else "readonly"))
-        if ns.no_tools:
-            access = "no_tools"
-        elif ns.with_tools:
-            access = "readonly"
-        else:
-            access = prop_access
-
-    req = ConsultRequest(
-        identity=identity,
-        facts=facts,
-        decision=attributed,
-        action=action,
-        question=str(prop.get("question") or ""),
-        reconcile=str(prop.get("reconcile") or ""),
-        plan_path=plan_path_str,
-        access=access,
-        timeout_override=ns.timeout,
-        trigger=f"confirm:{decision_label}",
-        proposal_id=full_pid,
-        force=ns.force,
-    )
-    # Check budget before recording decision so a budget refusal does not lock out the proposal.
-    enforce_budget(config, decision.advisor_ids, ledger, force=ns.force)
-    ledger.record_decision(
-        proposal_id=full_pid,
-        decision=decision_label,
-        proposed_advisors=proposed_ids,
-        final_advisors=decision.advisor_ids,
-        route=attributed.route_name,
-    )
-    return _run_and_print(config, ledger, req, g)
-
-
-def _cmd_skip(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
-    p = argparse.ArgumentParser(prog="summon skip", add_help=False)
-    p.add_argument("proposal_id", help="Proposal ID from `summon` (e.g. prop_...)")
-    p.add_argument("--reason", default="", help="Optional reason why the consultation was skipped")
-    if g["help"]:
-        p.print_help()
-        return 0
-    ns = p.parse_args(rest)
-
-    prop = ledger.find_proposal(ns.proposal_id)
-    if prop is None:
-        raise ConfigError(f"proposal {ns.proposal_id!r} not found in events.jsonl.")
-    full_pid = str(prop["proposal_id"])
-    ledger.record_decision(
-        proposal_id=full_pid,
-        decision="rejected",
-        proposed_advisors=tuple(prop.get("proposed_advisors") or ()),
-        final_advisors=(),
-        route=str(prop.get("route") or ""),
-        reason=ns.reason,
-    )
-    if g["json"]:
-        print(json.dumps({"ok": True, "proposal_id": full_pid, "decision": "rejected", "reason": ns.reason}))
-    elif not g["quiet"]:
-        print(f"Skipped proposal {full_pid} (recorded decision='rejected' for training log).")
-    return 0
+    return _run_and_print(ledger, req, g)
 
 
 def _cmd_hook(rest: list[str], g: dict[str, Any], config: Config) -> int:
@@ -849,7 +454,7 @@ def _update_check() -> DoctorCheck:
     return DoctorCheck("updates", True, f"{count} commit(s) behind upstream; run `git -C {repo} pull --ff-only`")
 
 
-def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledger) -> int:
+def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config) -> int:
     if g["help"]:
         print("Usage: summon doctor [--json]\n\nVerify CLI binaries, subscription authentication, and config health.")
         return 0
@@ -864,7 +469,7 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
         DoctorCheck(
             "config",
             True,
-            f"loaded {len(config.routes)} routes, {len(config.advisors)} advisors, approval={config.approval.mode} from {cfg_src}",
+            f"loaded {len(config.routes)} routes, {len(config.advisors)} advisors from {cfg_src}",
         )
     )
 
@@ -900,9 +505,6 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
 
     checks.append(_update_check())
 
-    bstat = ledger.budget_status(config)
-    checks.append(DoctorCheck("budget_1h", not bstat.over_1h, f"{bstat.calls_1h}/{bstat.max_1h} calls used in last 1h"))
-
     ok_all = all(c.ok for c in checks)
     if g["json"]:
         print(json.dumps({"ok": ok_all, "checks": [c.as_dict() for c in checks]}, ensure_ascii=False, indent=2))
@@ -915,15 +517,43 @@ def _cmd_doctor(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
     return 0 if ok_all else 1
 
 
+def _print_failures(report: dict[str, list[dict[str, Any]]]) -> None:
+    noise, misses, sessions = report["noise"], report["misses"], report["unconsulted_sessions"]
+    print(f"Noise-rated advice ({len(noise)}):")
+    for r in noise:
+        q = f'  "{r["question"][:80]}"' if r["question"] else ""
+        note = f"  note={r['note']}" if r["note"] else ""
+        print(f"  {r['at']}  {r['advice_id']}  {r['advisor']} [{r['route']}]{q}{note}")
+    print(f"\nRecorded misses ({len(misses)}):")
+    for r in misses:
+        print(f"  {r['at']}  {r['miss_id']}  {r['caller']}  {r['cwd']}  {r['note'][:120]}")
+    print(f"\nSessions with flagged turns and no consultation ({len(sessions)}):")
+    for r in sessions:
+        reasons = ", ".join(r["reasons"][:3])
+        print(f"  {r['last_at']}  {r['caller']}  {r['cwd']}  {r['flagged_turns']} flagged ({reasons})  session={r['session_id']}")
+
+
 def _cmd_log(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
     p = argparse.ArgumentParser(prog="summon log", add_help=False)
-    p.add_argument("-n", "--limit", type=int, default=20, help="Number of recent events to show (default: 20)")
-    p.add_argument("--gates", action="store_true", help="Include per-turn Stop-hook gate rows (hidden by default)")
+    p.add_argument("-n", "--limit", type=int, default=20, help="Number of recent events (or failures per section) to show (default: 20)")
+    p.add_argument("--gates", action="store_true", help="Include per-turn Stop-hook rows (hidden by default)")
+    p.add_argument(
+        "--failures",
+        action="store_true",
+        help="Report noise-rated advice, recorded misses, and sessions with flagged turns but no consultation",
+    )
     if g["help"]:
         p.print_help()
         return 0
     ns = p.parse_args(rest)
     rows = ledger.read_events(limit=0)
+    if ns.failures:
+        report = collect_failures(rows, limit=ns.limit)
+        if g["json"]:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            _print_failures(report)
+        return 0
     if not ns.gates:
         rows = [r for r in rows if r.get("kind") != "gate"]
     rows = rows[-ns.limit:] if ns.limit > 0 else rows
@@ -935,27 +565,26 @@ def _cmd_log(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
         return 0
     for r in rows:
         kind = r.get("kind")
-        if kind == "proposal":
-            advs = ",".join(r.get("proposed_advisors") or [])
-            print(f"{r.get('at','')}  proposal {r.get('proposal_id','')}  {r.get('caller','?')}->[{advs}] [{r.get('route','?')}]")
-        elif kind == "decision":
-            fin = ",".join(r.get("final_advisors") or []) or "-"
-            print(f"{r.get('at','')}  decision {r.get('proposal_id','')}  {r.get('decision','?')} -> [{fin}]")
-        elif kind == "rating":
-            print(f"{r.get('at','')}  rating   {r.get('advice_id','')}  label={r.get('label','')}")
-        elif kind == "gate":
-            adv = f"  {r['advice_id']}" if r.get("advice_id") else ""
-            print(f"{r.get('at','')}  gate     {r.get('caller','?')} {r.get('outcome','?')} ({r.get('reason','')}){adv}")
-        else:
+        at = r.get("at", "")
+        if kind == "consult":
             err = f" err={r['error_message'][:60]}" if r.get("error_message") else ""
-            act = r.get("action") or "review"
-            tag = "run     " if act == "run" else "consult "
-            label = "status" if act == "run" else "verdict"
             print(
-                f"{r.get('at','')}  {tag} {r.get('advice_id','')}  "
+                f"{at}  consult  {r.get('advice_id','')}  "
                 f"{r.get('caller','?')}->{r.get('advisor','?')} [{r.get('route','?')}]  "
-                f"{label}={r.get('verdict') or r.get('status','?')} ({r.get('duration_ms',0)}ms){err}"
+                f"verdict={r.get('verdict') or r.get('status','?')} ({r.get('duration_ms',0)}ms){err}"
             )
+        elif kind == "rating":
+            note = f"  note={r['note']}" if r.get("note") else ""
+            print(f"{at}  rating   {r.get('advice_id','')}  label={r.get('label','')}{note}")
+        elif kind == "miss":
+            print(f"{at}  miss     {r.get('miss_id','')}  {r.get('caller','?')}  {str(r.get('note',''))[:100]}")
+        elif kind == "gate":
+            state = "flagged" if r.get("triggered") else "clean"
+            print(f"{at}  gate     {r.get('caller','?')} {state} ({r.get('reason','')})")
+        else:
+            # Rows written by features summon no longer has (proposals, decisions) stay readable.
+            ref = r.get("proposal_id") or r.get("advice_id") or ""
+            print(f"{at}  {str(kind):<8} {ref}")
     return 0
 
 
@@ -976,18 +605,29 @@ def _cmd_rate(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
     return 0
 
 
-def _cmd_gc(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
-    p = argparse.ArgumentParser(prog="summon gc", add_help=False)
-    p.add_argument("--days", type=float, default=7.0, help="Delete claim files older than N days (default: 7)")
+def _cmd_miss(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
+    p = argparse.ArgumentParser(prog="summon miss", add_help=False)
+    p.add_argument("note", nargs="*", help="What happened that a consultation should have caught; start with `user:` or `agent:`")
     if g["help"]:
         p.print_help()
         return 0
     ns = p.parse_args(rest)
-    removed = ledger.gc_claims(days=ns.days)
+    note = " ".join(ns.note).strip()
+    if not note:
+        raise ConfigError('`summon miss` needs a note, e.g. summon miss "user: a review would have caught the stale lock".')
+    detected = detect_caller_from_env()
+    row = ledger.record_miss(
+        caller=detected.caller or "human",
+        caller_model=detected.caller_model,
+        session_id=detected.session_id,
+        cwd=detected.cwd,
+        transcript_path=detected.transcript_path,
+        note=note,
+    )
     if g["json"]:
-        print(json.dumps({"removed_claims": removed, "older_than_days": ns.days}))
+        print(json.dumps({"ok": True, "miss_id": row["miss_id"], "session_id": row["session_id"]}))
     elif not g["quiet"]:
-        print(f"Removed {removed} claim file(s) older than {ns.days:g} days.")
+        print(f"Recorded miss {row['miss_id']}.")
     return 0
 
 
@@ -1032,30 +672,30 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
 
     try:
-        config = load_config(g["config"])
+        try:
+            config = load_config(g["config"])
+        except ConfigError as exc:
+            if sub != "hook":
+                raise
+            # A Stop hook that exits non-zero can block the agent's turn; a broken config must not.
+            if g["debug"]:
+                _eprint(f"[summon hook debug] fail-open on config error: {exc}", quiet=False)
+            return 0
         ledger = Ledger()
-        if sub == "run":
-            return _cmd_run(rest, g, config, ledger)
-        if sub == "confirm":
-            return _cmd_confirm(rest, g, config, ledger)
-        if sub == "skip":
-            return _cmd_skip(rest, g, ledger)
         if sub == "route":
-            return _cmd_route(rest, g, config, ledger)
+            return _cmd_route(rest, g, config)
         if sub == "routes":
             return _cmd_routes(rest, g, config)
-        if sub == "budget":
-            return _cmd_budget(rest, g, config, ledger)
         if sub == "hook":
             return _cmd_hook(rest, g, config)
         if sub == "doctor":
-            return _cmd_doctor(rest, g, config, ledger)
+            return _cmd_doctor(rest, g, config)
         if sub == "log":
             return _cmd_log(rest, g, ledger)
         if sub == "rate":
             return _cmd_rate(rest, g, ledger)
-        if sub == "gc":
-            return _cmd_gc(rest, g, ledger)
+        if sub == "miss":
+            return _cmd_miss(rest, g, ledger)
         return _cmd_review(rest, g, config, ledger)
     except (ConfigError, RoutingError) as exc:
         print(f"summon: {exc}", file=sys.stderr)

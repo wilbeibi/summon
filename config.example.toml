@@ -5,6 +5,9 @@
 # skip_callers excludes an advisor whenever the caller runs that CLI;
 # skip_models excludes it only when the caller reports a matching model.
 # Fable uses skip_models alone so a Claude Code caller on Opus still reaches it.
+#
+# [stop_hook] sets which finished turns `summon hook stop` flags as possible
+# missed consultations. The hook only records; it never blocks or calls an advisor.
 
 version = 1
 
@@ -12,24 +15,10 @@ version = 1
 advisors = ["fable", "codex-astra", "carbon"]
 timeout_seconds = 90
 
-[approval]
-mode = "propose"
-
-[budget]
-max_calls_per_hour = 12
-
-[classifier]
-mode = "off"
-model = "jev-latest"
-min_confidence = 0.55
-timeout_seconds = 2.0
-
-[stop_gate]
-enabled = false
+[stop_hook]
 min_edited_files = 2
-review_unverified_edits = true
-review_tail_failures = true
-timeout_seconds = 75
+flag_unverified_edits = true
+flag_tail_failures = true
 
 [advisors.fable]
 runner = "claude"
@@ -38,7 +27,6 @@ effort = "high"
 skip_callers = []
 skip_models = ["*fable*"]
 timeout_seconds = 180
-max_calls_per_5h = 10
 
 [advisors.codex]
 runner = "codex"
@@ -47,7 +35,6 @@ effort = "high"
 skip_callers = ["codex"]
 skip_models = []
 timeout_seconds = 90
-max_calls_per_5h = 15
 
 [advisors.codex-astra]
 runner = "codex"
@@ -56,7 +43,6 @@ effort = "high"
 skip_callers = ["codex"]
 skip_models = []
 timeout_seconds = 180
-max_calls_per_5h = 15
 
 [advisors.carbon]
 runner = "agy"
@@ -65,7 +51,6 @@ effort = "high"
 skip_callers = ["agy"]
 skip_models = []
 timeout_seconds = 180
-max_calls_per_5h = 15
 
 [advisors.neon]
 runner = "agy"
@@ -74,52 +59,35 @@ effort = "high"
 skip_callers = ["agy"]
 skip_models = []
 timeout_seconds = 180
-max_calls_per_5h = 15
 
 [[routes]]
 name = "oracle"
 aliases = ["plan", "infra", "design", "architecture", "rfc", "prd", "stuck", "debug"]
 description = "Deep reasoning before an approach crystallizes, when stuck, or before declaring done"
-callers = []
 advisors = ["fable"]
 fanout = 1
-tools = []
-paths = []
-keywords = []
 focus = "Challenge problem framing and layer ownership, check single-writer invariants and state-machine exits, propose simpler mechanisms, and name concrete falsifiable checks."
 
 [[routes]]
 name = "critic"
 aliases = ["adversarial", "red-team", "stress-test", "review"]
 description = "Adversarial review by two advisors from different providers, independently"
-callers = []
 advisors = ["codex-astra", "carbon"]
 fanout = 2
-tools = []
-paths = []
-keywords = []
 focus = "Assume the work is wrong and find where: missed failure paths, unproven premises, invariants a crash or retry breaks. Cite path:line for every finding."
 
 [[routes]]
 name = "prose"
 aliases = ["writing", "docs", "copy", "text", "polish"]
 description = "Writing and polishing text: structure, rhythm, concision, wording"
-callers = []
 advisors = ["neon"]
 fanout = 1
-tools = []
-paths = []
-keywords = []
 focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."
 
 [[routes]]
 name = "computer-use"
 aliases = ["cua", "gui", "browser", "ui-automation"]
-description = "GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
-callers = ["agy", "claude"]
+description = "Review GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
 advisors = ["codex"]
 fanout = 1
-tools = []
-paths = []
-keywords = []
 focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."

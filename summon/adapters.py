@@ -21,7 +21,8 @@ from .bundle import (
 from .config import AdvisorSpec
 
 
-VALID_ACCESS_MODES = frozenset({"no_tools", "readonly", "workspace", "full"})
+# Advisors are read-only; there is no write mode to select.
+VALID_ACCESS_MODES = frozenset({"no_tools", "readonly"})
 
 
 @dataclass(frozen=True)
@@ -68,26 +69,6 @@ def _ancestor_pids(max_hops: int = 12) -> list[int]:
         except (OSError, subprocess.SubprocessError, ValueError):
             break
     return pids
-
-
-_SHELL_NAMES = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh"})
-
-
-def parent_is_interactive_shell() -> bool:
-    """True when the parent is a shell reading commands from its terminal, not `sh -c`, a script, or another program."""
-    try:
-        argv = subprocess.check_output(
-            ["ps", "-o", "args=", "-p", str(os.getppid())],
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=2,
-        ).split()
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if not argv or os.path.basename(argv[0].lstrip("-")) not in _SHELL_NAMES:
-        return False
-    # An interactive shell has no operands. `-c` and its command, or a script path, mean something else is driving it.
-    return all(a.startswith("-") and not a.startswith("--command") and (a.startswith("--") or "c" not in a) for a in argv[1:])
 
 
 def _fallback_turn_key(session_id: str, payload: dict[str, Any]) -> str:
@@ -148,10 +129,6 @@ class HarnessAdapter:
     def format_hook_allow(self) -> str:
         return ""
 
-    def format_hook_block(self, advisor_id: str, route_name: str, advice_text: str) -> str:
-        reason = f"[Advisor ({advisor_id} via route:{route_name})]\n{advice_text.strip()}"
-        return json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False)
-
     def parse_transcript_records(self, records: list[dict[str, Any]]) -> TurnFacts:
         return TurnFacts()
 
@@ -209,13 +186,8 @@ class ClaudeAdapter(HarnessAdapter):
             "--no-session-persistence",
             "--disable-slash-commands",
         ]
-        if access in ("no_tools", "readonly"):
-            tools_arg = "" if access == "no_tools" else "Read,Grep,Glob"
-            argv.extend(["--tools", tools_arg, "--strict-mcp-config", "--setting-sources", ""])
-        elif access == "workspace":
-            argv.extend(["--permission-mode", "acceptEdits"])
-        else:
-            argv.extend(["--permission-mode", "bypassPermissions"])
+        tools_arg = "" if access == "no_tools" else "Read,Grep,Glob"
+        argv.extend(["--tools", tools_arg, "--strict-mcp-config", "--setting-sources", ""])
         argv.extend(["--system-prompt", contract, bundle])
         return argv, None, child_env(strip_anthropic_key=True)
 
@@ -333,17 +305,11 @@ class CodexAdapter(HarnessAdapter):
     ) -> tuple[list[str], str | None, dict[str, str]]:
         if access not in VALID_ACCESS_MODES:
             raise ValueError(f"unsupported access mode: {access!r}")
-        sandbox_map = {
-            "no_tools": "read-only",
-            "readonly": "read-only",
-            "workspace": "workspace-write",
-            "full": "danger-full-access",
-        }
         codex_effort = advisor.effort if advisor.effort in ("low", "medium", "high", "xhigh") else "high"
         argv = [
             self.find_bin(),
             "exec",
-            "-s", sandbox_map[access],
+            "-s", "read-only",
             "--ephemeral",
             "--skip-git-repo-check",
             "-c", f'model_reasoning_effort="{codex_effort}"',
@@ -425,16 +391,11 @@ class AgyAdapter(HarnessAdapter):
         if access not in VALID_ACCESS_MODES:
             raise ValueError(f"unsupported access mode: {access!r}")
         argv = [self.find_bin(), "--disable-slash-commands"]
-        if access in ("no_tools", "readonly"):
-            # agy rules are `<category>(<path prefix>)`; bare tool names silently match nothing.
-            denied = ["command(*)", "write_file(/)"]
-            if access == "no_tools":
-                denied.append("read_file(/)")
-            argv.extend(["--sandbox", "--settings", json.dumps({"permissions": {"deny": denied}})])
-        elif access == "workspace":
-            argv.extend(["--sandbox", "--mode", "accept-edits"])
-        else:
-            argv.append("--dangerously-skip-permissions")
+        # agy rules are `<category>(<path prefix>)`; bare tool names silently match nothing.
+        denied = ["command(*)", "write_file(/)"]
+        if access == "no_tools":
+            denied.append("read_file(/)")
+        argv.extend(["--sandbox", "--settings", json.dumps({"permissions": {"deny": denied}})])
         argv.extend([
             "--model", advisor.model,
             "--effort", advisor.effort,
@@ -479,10 +440,6 @@ class AgyAdapter(HarnessAdapter):
 
     def format_hook_allow(self) -> str:
         return json.dumps({"decision": "allow"})
-
-    def format_hook_block(self, advisor_id: str, route_name: str, advice_text: str) -> str:
-        reason = f"[Advisor ({advisor_id} via route:{route_name})]\n{advice_text.strip()}"
-        return json.dumps({"decision": "continue", "reason": reason}, ensure_ascii=False)
 
     def parse_transcript_records(self, records: list[dict[str, Any]]) -> TurnFacts:
         facts = TurnFacts()

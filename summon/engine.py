@@ -1,4 +1,4 @@
-"""Unified consultation execution engine: process isolation, panel synthesis, budgets, and logging."""
+"""Consultation execution engine: process isolation, panel synthesis, and logging."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import signal
 import subprocess
 import tempfile
 import time
-from typing import Any
 
 from .adapters import get_adapter
 from .bundle import (
@@ -20,21 +19,15 @@ from .bundle import (
     TurnFacts,
     assemble_bundle,
     assemble_plan_bundle,
-    assemble_task_bundle,
     build_advisor_contract,
-    build_runner_contract,
     collect_git_summary,
 )
-from .config import VALID_RUN_ACCESS, AdvisorSpec, Config, ConfigError
-from .ledger import BudgetStatus, Ledger, new_id
+from .config import AdvisorSpec, ConfigError
+from .ledger import Ledger, new_id
 from .router import RouteDecision
 
 _VERDICT_RE = re.compile(
     r"^\s*(?:\*\*)?VERDICT(?:\*\*)?\s*[:：]\s*(PROCEED|ADJUST|RETHINK)\b",
-    re.IGNORECASE | re.MULTILINE,
-)
-_RUN_STATUS_RE = re.compile(
-    r"^\s*(?:\*\*)?STATUS(?:\*\*)?\s*[:：]\s*(DONE|BLOCKED|FAILED)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 _VERDICT_RANK = {"PROCEED": 1, "ADJUST": 2, "RETHINK": 3}
@@ -67,16 +60,12 @@ class ConsultRequest:
     identity: CallerIdentity
     facts: TurnFacts
     decision: RouteDecision
-    action: str = "review"
     question: str = ""
     reconcile: str = ""
     plan_path: str = ""
     access: str = "readonly"
     timeout_override: int = 0
     trigger: str = "ask:direct"
-    proposal_id: str = ""
-    strict_verdict: bool = False
-    force: bool = False
 
 
 def parse_verdict(text: str, default_when_nonempty: str | None = "ADJUST") -> str | None:
@@ -86,42 +75,6 @@ def parse_verdict(text: str, default_when_nonempty: str | None = "ADJUST") -> st
     if m:
         return m.group(1).upper()
     return default_when_nonempty
-
-
-def parse_run_status(text: str, default_when_nonempty: str | None = "DONE") -> str | None:
-    if not text or not text.strip():
-        return None
-    m = _RUN_STATUS_RE.search(text)
-    if m:
-        return m.group(1).upper()
-    return default_when_nonempty
-
-
-def resolve_run_access(
-    config: Config,
-    decision: RouteDecision,
-    *,
-    requested: str = "",
-    force: bool = False,
-) -> str:
-    """Resolve effective execution access ('workspace' | 'full') under config policy."""
-    route = next((r for r in config.routes if r.name == decision.route_name), None)
-    route_access = route.run_access if route else ""
-    advisor_access = decision.advisor.run_access
-    allowed_full = (route_access == "full") or (advisor_access == "full")
-
-    req = requested.strip().lower()
-    if req:
-        if req not in VALID_RUN_ACCESS:
-            allowed = ", ".join(sorted(VALID_RUN_ACCESS))
-            raise ConfigError(f"--access={req!r} is invalid. Expected one of: {allowed}.")
-        if req == "full" and not allowed_full and not force:
-            raise ConfigError(
-                f"access='full' is not enabled for route={decision.route_name!r} / advisor={decision.advisor_id!r}. "
-                "Set `run_access = \"full\"` in config.toml or pass `--force`."
-            )
-        return req
-    return "full" if allowed_full else "workspace"
 
 
 def _kill_process_group(proc: subprocess.Popen[str]) -> None:
@@ -184,10 +137,8 @@ def run_advisor(
     cwd: str,
     timeout_s: int,
     *,
-    action: str = "review",
     access: str = "readonly",
     advice_id: str | None = None,
-    strict_verdict: bool = False,
 ) -> AdvisorResult:
     aid = advice_id or new_id("adv")
     adapter = get_adapter(advisor.runner)
@@ -248,10 +199,7 @@ def run_advisor(
                 exit_code=code if code != 0 else 1,
             )
 
-        if action == "run":
-            verdict = parse_run_status(output_text, default_when_nonempty="DONE")
-        else:
-            verdict = parse_verdict(output_text, default_when_nonempty=None if strict_verdict else "ADJUST")
+        verdict = parse_verdict(output_text)
         return AdvisorResult(
             advice_id=aid,
             advisor_id=advisor.advisor_id,
@@ -355,10 +303,8 @@ def run_panel(
     bundle: str,
     cwd: str,
     *,
-    action: str = "review",
     access: str = "readonly",
     timeout_override: int = 0,
-    strict_verdict: bool = False,
     panel_id: str | None = None,
 ) -> PanelResult:
     pid = panel_id or new_id("pan")
@@ -372,9 +318,7 @@ def run_panel(
             bundle,
             cwd,
             t_sec,
-            action=action,
             access=access,
-            strict_verdict=strict_verdict,
         )
         return spec, res
 
@@ -387,46 +331,7 @@ def run_panel(
     return synthesize_panel_output(pairs, int((time.monotonic() - t0) * 1000), panel_id=pid)
 
 
-def enforce_budget(
-    config: Config,
-    selected_ids: tuple[str, ...],
-    ledger: Ledger,
-    *,
-    force: bool = False,
-) -> BudgetStatus:
-    bstat = ledger.budget_status(config)
-    if force:
-        return bstat
-    if bstat.over_1h:
-        raise ConfigError(
-            f"hourly budget cap reached ({bstat.calls_1h}/{bstat.max_1h} advisor calls in last 1h). "
-            "Wait for the rolling window or pass --force to override."
-        )
-    over_5h = [a for a in selected_ids if a in bstat.exhausted_advisors]
-    if over_5h:
-        detail = ", ".join(f"{a} ({bstat.calls_5h[a]}/{config.advisors[a].max_calls_per_5h})" for a in over_5h)
-        raise ConfigError(
-            f"5h quota cap reached for {detail}. "
-            "Choose another advisor via `--to <advisor>` or pass `--force` to override."
-        )
-    return bstat
-
-
 def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
-    if req.action == "run":
-        plan_file: Path | None = None
-        if req.plan_path:
-            plan_file = Path(req.plan_path).expanduser()
-            if not plan_file.is_file():
-                raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
-        task_text = req.question.strip() or (f"Execute the task described in {plan_file}." if plan_file else "")
-        if not task_text:
-            raise ConfigError("`summon run` requires a task description or `--plan <file>`.")
-        git_summary = collect_git_summary(req.identity.cwd, req.facts.turn_edited_files)
-        bundle = assemble_task_bundle(req.identity, req.facts, git_summary, task=task_text, plan_path=plan_file)
-        contract = build_runner_contract(req.decision.focus, access=req.access)
-        return bundle, contract
-
     if req.plan_path:
         plan_file = Path(req.plan_path).expanduser()
         if not plan_file.is_file():
@@ -451,63 +356,18 @@ def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
     return bundle, contract
 
 
-def _enforce_single_writer_for_run(req: ConsultRequest) -> None:
-    if req.action == "run" and len(req.decision.advisors) != 1:
-        raise ConfigError("`summon run` requires a single executor (fanout=1); parallel multi-agent execution is not allowed.")
-
-
-def propose_consultation(
-    config: Config,
-    ledger: Ledger,
-    req: ConsultRequest,
-) -> tuple[dict[str, Any], BudgetStatus]:
-    _enforce_single_writer_for_run(req)
-    bstat = enforce_budget(config, req.decision.advisor_ids, ledger, force=req.force)
-    latest_user = req.facts.user_requests[-1] if req.facts.user_requests else ""
-    prop_row = ledger.record_proposal(
-        action=req.action,
-        caller=req.identity.caller,
-        caller_model=req.facts.caller_model or req.identity.caller_model,
-        session_id=req.identity.session_id,
-        turn_key=req.identity.turn_key,
-        cwd=req.identity.cwd,
-        route=req.decision.route_name,
-        matched_by=req.decision.matched_by,
-        proposed_advisors=req.decision.advisor_ids,
-        tools_used=req.facts.tools_used,
-        turn_edited_files=req.facts.turn_edited_files,
-        turn_ran_verification=req.facts.turn_ran_verification,
-        tail_failures=req.facts.tail_consecutive_failures,
-        prompt_excerpt=latest_user,
-        question=req.question,
-        reconcile=req.reconcile,
-        plan_path=req.plan_path,
-        access=req.access,
-    )
-    return prop_row, bstat
-
-
-def execute_consultation(
-    config: Config,
-    ledger: Ledger,
-    req: ConsultRequest,
-) -> PanelResult:
-    _enforce_single_writer_for_run(req)
-    enforce_budget(config, req.decision.advisor_ids, ledger, force=req.force)
+def execute_consultation(ledger: Ledger, req: ConsultRequest) -> PanelResult:
     bundle, contract = build_bundle_and_contract(req)
     panel = run_panel(
         req.decision.advisors,
         contract,
         bundle,
         req.identity.cwd,
-        action=req.action,
         access=req.access,
         timeout_override=req.timeout_override,
-        strict_verdict=req.strict_verdict,
     )
     for spec, res in zip(req.decision.advisors, panel.results):
         ledger.record_consult(
-            action=req.action,
             advice_id=res.advice_id,
             panel_id=panel.panel_id,
             trigger=req.trigger,
@@ -525,11 +385,13 @@ def execute_consultation(
             advisor_model=spec.model,
             access=req.access,
             plan_path=req.plan_path,
+            question=req.question,
+            reconcile=req.reconcile,
             status=res.status,
             verdict=res.verdict,
+            output=res.raw_output,
             duration_ms=res.duration_ms,
             exit_code=res.exit_code,
             error_message=res.error_message,
-            proposal_id=req.proposal_id,
         )
     return panel

@@ -1,59 +1,58 @@
-# SPEC.md — `summon` v0.2 Specification
+# SPEC.md — `summon` v0.3 Specification
 
 ## 1. Overview and Environment Variables
 
-`summon` is a single-command Python 3.11+ CLI (stdlib only) with zero daemon processes.
+`summon` is a single-command Python 3.11+ CLI (stdlib only) with zero daemon processes. A person decides when it runs: the user types `/summon` or `$summon`, or agrees when the agent suggests a review.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `SUMMON_CONFIG_DIR` | `~/.config/summon` | Directory holding `config.toml`. |
-| `SUMMON_STATE_DIR` | `~/.local/state/summon` | Directory holding `events.jsonl` and `claims/`. |
+| `SUMMON_STATE_DIR` | `~/.local/state/summon` | Directory holding `events.jsonl`. |
 | `ADVISE_DEPTH` | unset | Recursion fence. When non-empty (`!= "0"`), hooks exit `0` and `summon review` exits `0` unless `--force`. |
 | `SUMMON_NO_UPDATE_CHECK` | unset | When set, `summon doctor` skips `git fetch` and the commits-behind-upstream report. |
-| `JEV_API_KEY` / `TYPESAFE_API_KEY` | unset | Used only when `[classifier] mode = "jev"` is enabled in `config.toml`. |
 
 ---
 
 ## 2. Configuration Schema (`$SUMMON_CONFIG_DIR/config.toml`)
 
-`config.example.toml` is the schema, spelled out with the built-in defaults; it must match `DEFAULT_CONFIG_TOML` in `summon/config.py` (a test enforces this). The defaults define roles, matched by `--topic` or alias only: `oracle` (Fable), `critic` (`codex-astra` + `carbon`, fanout 2), `prose` (`neon`), and `computer-use` (`codex`). Routes may also match by `tools`, `paths`, and `keywords`; `tests/fixtures/keyword-routes.toml` exercises those matchers.
+`config.example.toml` is the schema, spelled out with the built-in defaults; it must match `DEFAULT_CONFIG_TOML` in `summon/config.py` (a test enforces this). The defaults define roles, matched by `--topic` or alias only: `oracle` (Fable), `critic` (`codex-astra` + `carbon`, fanout 2), `prose` (`neon`), and `computer-use` (`codex`).
+
+`[stop_hook]` holds the thresholds that flag a finished turn as a possible missed consultation: `min_edited_files`, `flag_unverified_edits`, and `flag_tail_failures`.
+
+The loader ignores keys it does not know. Keys from v0.2 (`[approval]`, `[budget]`, `[classifier]`, `[stop_gate]`, `max_calls_per_5h`, `run_access`, and route `callers`, `tools`, `paths`, `keywords`) load without error and have no effect.
 
 ---
 
-## 3. Multi-Advisor Routing & Budget Selection
+## 3. Routing
 
-1. **Explicit target(s) (`--to a[,b,...]`)**:
-   - Comma-separated or repeated `--to` selects an explicit ordered advisor set (e.g., `--to fable,codex-astra`).
-   - Explicit `--to` bypasses `skip_callers`/`skip_models`, while still checking rolling `[budget]` caps unless `--force` is passed.
-2. **Route `fanout` (`fanout >= 1`)**:
-   - When a route matches (by `--topic`, `tools`, `paths`, `keywords`, or optional Jev `Choice`), `resolve_route` walks `route.advisors` (falling back to `defaults.advisors`), skipping entries excluded by:
-     - `skip_callers` / `skip_models` (self-exclusion), OR
-     - `max_calls_per_5h` rolling budget exhaustion (recorded in `budget_skipped`).
-   - Collects up to `fanout` distinct `runner:model` targets (`selected_advisors`).
-   - If global `budget.max_calls_per_hour` is exhausted and `--force` is not set, exits `1` with a budget diagnostic showing remaining cooldown time.
+1. **Explicit target(s) (`--to a[,b,...]`)**: comma-separated or repeated `--to` selects an ordered advisor set (e.g., `--to fable,codex-astra`). Explicit targets bypass `skip_callers`/`skip_models`. Two targets with the same `runner:model` count once.
+2. **Topic (`--topic <route or alias>`)**: `resolve_route` walks `route.advisors`, then `defaults.advisors`. It skips entries whose `skip_callers` or `skip_models` match the caller and collects up to `fanout` distinct `runner:model` targets.
+3. **Neither**: the first eligible advisor from `defaults.advisors`, fanout 1.
+
+An unknown topic or advisor exits `2` with the nearest names.
 
 ---
 
-## 4. Propose-Confirm Training Loop
+## 4. Ledger Rows (`$SUMMON_STATE_DIR/events.jsonl`)
 
-With the default `approval.mode = "propose"`, `summon review` runs immediately in two cases: the caller passes `-y`, or a person typed the command at a shell prompt. `summon` accepts that a person typed it only when all of these hold:
+Every row is appended once and never rewritten.
 
-- no agent harness is detected, and `--caller` names no agent;
-- stdin is a terminal;
-- the parent process is an interactive shell, not `sh -c`, a script, or another program.
+| `kind` | Writer | Fields beyond `at` |
+|---|---|---|
+| `consult` | `summon review`, one row per advisor | `advice_id`, `panel_id`, `trigger`, `caller`, `caller_model`, `session_id`, `turn_key`, `cwd`, `route`, `matched_by`, `panel_size`, `panel_agreement`, `advisor`, `runner`, `advisor_model`, `access`, `no_tools`, `plan_path`, `question`, `status`, `verdict`, `duration_ms`, `exit_code`, `output` (the advisor's text, capped at 8,000 chars), and `reconcile` / `error_message` when present |
+| `rating` | `summon rate <advice_id> useful\|noise [--note]` | `advice_id`, `label`, `note` |
+| `miss` | `summon miss "<note>"` | `miss_id`, `caller`, `caller_model`, `session_id`, `cwd`, `transcript_path`, `note` |
+| `gate` | `summon hook stop`, one row per finished turn | `caller`, `caller_model`, `session_id`, `turn_key`, `cwd`, `triggered`, `reason`, `tools_used`, `edited_files`, `ran_verification`, `tail_failures` |
 
-Every other call gets a proposal that names the missing evidence, on its `held` line or under the `held` key with `--json`. A routing override such as `--caller human` cannot authorize an agent call. An agent that types into a persistent interactive shell looks the same as a person and runs immediately. The skill passes `-y` for an explicit user request and `--propose` for an agent suggestion. An explicit `--propose` always requests confirmation.
+Rows written by v0.2 (`proposal`, `decision`, `consult` rows with `action = "run"`, and `gate` rows with `outcome`) stay in the file. `summon log` prints them on a generic line; no reader depends on their fields.
 
-An immediate run appends the `kind="proposal"` row from step 1, a `kind="decision"` row with `decision = "approved"` and `implicit = true`, and the `kind="consult"` row(s), all with the same `proposal_id`. `approval.mode = "auto"` appends only the `kind="consult"` row(s).
+`summon log --failures` derives three lists from the rows on every call and stores nothing:
 
-When a call gets a proposal:
+- **noise**: advice ids whose newest `rating` is `noise`, joined with their `consult` row's `question` and `output`. A later `useful` rating removes an id.
+- **misses**: every `miss` row.
+- **unconsulted_sessions**: sessions with at least one `gate` row where `triggered = true` and no `consult` row for the same `session_id`, with the count of flagged turns and their reasons.
 
-1. `summon` resolves the route and `selected_advisors`, snapshots turn features (`caller`, `caller_model`, `session_id`, `cwd`, `tools_used`, `turn_edited_files`, `prompt_excerpt`, `question`, `plan_path`, `no_tools`), appends `kind="proposal"` (`proposal_id="prop_<UTC>_<hex>"`) to `events.jsonl`, prints confirmation commands to stdout, and exits `0` with **zero model calls**.
-2. `summon confirm <proposal_id> [--to a,b] [--no-tools] [--timeout S]`:
-   - Looks up `<proposal_id>` in `events.jsonl`.
-   - Appends `kind="decision"` with `decision = "redirected"` (if `--to` changed the advisor list) or `"approved"`, then runs the consultation immediately and appends `kind="consult"` row(s).
-3. `summon skip <proposal_id> [--reason <text>]`:
-   - Appends `kind="decision"` with `decision = "rejected"` and exits `0`.
+Each list is sorted newest first and capped by `--limit` (default 20).
 
 ---
 
@@ -73,34 +72,31 @@ When `len(selected_advisors) > 1`:
 - Agreement classification:
   - `UNANIMOUS` when all succeeded advisors return the same `VERDICT`.
   - `SPLIT` when succeeded advisors return different `VERDICT` values.
+  - `PARTIAL` when at least one advisor failed or timed out.
 - Output header:
-  `PANEL VERDICT: <worst_verdict> (agreement: UNANIMOUS|SPLIT — codex-astra=..., carbon=...)` followed by each advisor's full structured response.
+  `PANEL VERDICT: <worst_verdict> (agreement: UNANIMOUS|SPLIT|PARTIAL — codex-astra=..., carbon=...)` followed by each advisor's full structured response.
 
 ---
 
 ## 6. CLI Surface
 
 ```text
-summon review [options] [question]          Propose or run read-only single/multi-advisor review
-summon run [options] <task>                 Propose or run single-writer delegated task
-summon confirm <proposal_id> [--to a,b]    Approve (or retarget) a pending proposal and run it
-summon skip <proposal_id> [--reason "..."] Reject a pending proposal and log negative label
-summon route [options] [question]          Dry-run task routing and budget checks
-summon routes [--json|--plain]             List configured task routes, fanout, and budgets
-summon budget [--json]                     Show rolling 1h / 5h advisor call usage vs caps
-summon hook stop [--harness <h>]           Run unified Stop-hook gate (read-only, budget-enforced)
-summon doctor [--json]                     Verify auth modes, binaries, and config; report commits behind upstream
-summon log [--limit N] [--gates] [--json]  Inspect proposals, decisions, consultations, runs, and ratings (--gates adds Stop-hook gate rows)
-summon rate <advice_id> <useful|noise>     Record post-hoc quality rating
-summon gc [--days N]                       Remove stale Stop-hook claim files
+summon review [options] [question]          Run a read-only single or multi-advisor review
+summon route [options] [question]           Show which advisors a review would call, without calling them
+summon routes [--json|--plain]              List configured task routes, fanout, and advisor profiles
+summon hook stop [--harness <h>]            Record one row for the finished turn; never blocks
+summon doctor [--json]                      Verify auth modes, binaries, and config; report commits behind upstream
+summon log [--limit N] [--gates] [--json]   Inspect consultations, ratings, and misses (--gates adds Stop-hook rows)
+summon log --failures [--limit N] [--json]  Report noise-rated advice, misses, and unconsulted flagged sessions
+summon rate <advice_id> <useful|noise>      Record whether advice changed what was done
+summon miss "<note>"                        Record a consultation that should have happened
 ```
 
-Key flags on `review` / `run`:
-- `-y, --yes`: Execute immediately, bypassing `approval.mode = "propose"`.
-- `--propose`: Force proposal mode even if `approval.mode = "auto"`.
+Key flags on `review`:
 - `--topic <name>`: Route by role name or alias (`oracle`, `critic`, `prose`, `computer-use`; aliases such as `plan`, `infra`, `adversarial`).
-- `--to <a[,b]>`: Target one or multiple advisors (`review`) or a single executor (`run`).
-- `--plan <path>`: Review a plan Markdown file in low-cost single-pass mode (`review`) or attach a reference doc (`run`).
-- `--no-tools` / `--with-tools`: Explicitly disable or enable advisor repo-reading tools (`review`).
-- `--access <workspace|full>`: Execution access level for `run` (`full` requires `run_access = "full"` in `config.toml` or `--force`).
-- `-f, --force`: Bypass recursion, rolling budget caps, and `run_access` policy checks.
+- `--to <a[,b]>`: Target one or more advisors.
+- `--plan <path>`: Review a plan Markdown file in low-cost single-pass mode.
+- `--no-tools` / `--with-tools`: Explicitly disable or enable advisor repo-reading tools.
+- `--reconcile <evidence>`: Send primary evidence that contradicts earlier advice.
+- `--dry-run`: Print the route, contract, and bundle without calling an advisor.
+- `-f, --force`: Run even when `ADVISE_DEPTH` marks a nested call.

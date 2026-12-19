@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "summon"
-version = "0.2.0"
-description = "Task-routed cross-model advisor for coding agents (Claude Code, Codex, Antigravity)"
+version = "0.3.0"
+description = "Cross-model second opinions for coding agents (Claude Code, Codex, Antigravity)"
 readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "Hongyi Shen"}]
