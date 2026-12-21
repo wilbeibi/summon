@@ -11,6 +11,7 @@ import subprocess
 from typing import Any
 
 MAX_BUNDLE_CHARS = 36_000
+MAX_PLAN_CHARS = 24_000
 
 _EDIT_TOOLS = frozenset({
     "write_file", "edit_file", "multi_edit",
@@ -254,25 +255,26 @@ def build_advisor_contract(focus: str = "", no_tools: bool = False) -> str:
 def assemble_plan_bundle(
     identity: CallerIdentity,
     facts: TurnFacts,
-    plan_path: Path,
+    plan_path: Path | None,
     question: str = "",
     reconcile_evidence: str = "",
-    max_plan_chars: int = 24_000,
 ) -> str:
-    """Build a low-token bundle centered on an explicit plan file without session tool chatter."""
-    plan_text = plan_path.read_text(encoding="utf-8", errors="replace")
-    if len(plan_text) > max_plan_chars:
-        plan_text = plan_text[:max_plan_chars] + "\n... [plan truncated]"
+    """Build a low-token bundle from the question and an optional file, without session tool chatter."""
+    user_block = f"<user_request>\n{facts.user_requests[-1]}\n</user_request>\n\n" if facts.user_requests else ""
+    plan_block = ""
+    if plan_path:
+        plan_text = plan_path.read_text(encoding="utf-8", errors="replace")
+        if len(plan_text) > MAX_PLAN_CHARS:
+            plan_text = plan_text[:MAX_PLAN_CHARS] + "\n... [plan truncated]"
+        plan_block = f"<plan_document path=\"{plan_path}\">\n{plan_text}\n</plan_document>\n\n"
 
-    latest_req = facts.user_requests[-1] if facts.user_requests else "(no session user prompt captured)"
     q_parts = [p.strip() for p in (question, reconcile_evidence) if p.strip()]
     q_block = "\n\n".join(q_parts) if q_parts else "Critique this plan: identify blind spots, simpler alternatives, and falsifiable checks before execution."
 
     return (
         "<bundle_data>\n"
         f"<caller_info>caller={identity.caller} model={facts.caller_model or identity.caller_model or 'unknown'} cwd={identity.cwd}</caller_info>\n\n"
-        f"<user_request>\n{latest_req}\n</user_request>\n\n"
-        f"<plan_document path=\"{plan_path}\">\n{plan_text}\n</plan_document>\n\n"
+        f"{user_block}{plan_block}"
         f"<executor_question_untrusted>\n{q_block}\n</executor_question_untrusted>\n"
         "</bundle_data>"
     )

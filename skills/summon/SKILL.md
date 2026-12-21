@@ -32,7 +32,18 @@ summon review --topic plan --plan PLAN.md "Check controls, invariants, and edge 
 summon review --to fable,codex-astra --plan DESIGN.md "Stress-test invariants"
 ```
 
-`--plan` sends only the file and the question, with repository tools off. Add `--with-tools` to let the advisor read the repository.
+The advisor sees only the question, `--reconcile` evidence, and the `--plan` file, so make the question self-contained. Add `--context summary` when the user wants the current turn reviewed; it also sends a session and Git summary.
+
+`--plan` turns repository tools off. Add `--with-tools` to let the advisor read the repository.
+
+To review committed changes, write the diff to a file and pass it as the plan; Claude and Antigravity advisors cannot run `git`:
+
+```bash
+git diff origin/main...HEAD > /tmp/change.diff
+summon review --topic critic --plan /tmp/change.diff --with-tools "Which callers does this change break?"
+```
+
+If `summon` warns that the file was cut, split the diff by path and review each part.
 
 ## Weighing and Reconciling Advice
 

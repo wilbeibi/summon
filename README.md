@@ -52,6 +52,19 @@ summon doctor
 | `critic` | `/summon Run critic on DESIGN.md` | Two providers review in parallel and cite `path:line`. |
 | `prose` | `/summon Polish README.md` | Tightens structure and wording. |
 
+## What the Advisor Sees
+
+By default (`--context fresh`), `summon` sends your question, `--reconcile` evidence, and the `--plan` file. It does not send your session or Git status. Add `--context summary` to include a bounded summary of both, for example to review the current turn.
+
+The advisor can still read files in the workspace (`--cwd`, default: the current directory) unless you pass `--plan` or `--no-tools`. Claude and Antigravity advisors cannot run commands, so pass committed changes as a file:
+
+```bash
+git diff origin/main...HEAD > /tmp/change.diff
+summon review --plan /tmp/change.diff --with-tools "Which callers does this change break?"
+```
+
+Files over 24,000 characters are cut, and `summon` prints a warning. `--dry-run` prints exactly what would be sent.
+
 ## Collecting Failures
 
 summon keeps an append-only ledger so you can see where reviews did not help and where one was missing:

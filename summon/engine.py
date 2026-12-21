@@ -64,6 +64,7 @@ class ConsultRequest:
     reconcile: str = ""
     plan_path: str = ""
     access: str = "readonly"
+    context: str = "fresh"
     timeout_override: int = 0
     trigger: str = "ask:direct"
 
@@ -332,10 +333,10 @@ def run_panel(
 
 
 def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
-    if req.plan_path:
-        plan_file = Path(req.plan_path).expanduser()
-        if not plan_file.is_file():
-            raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
+    plan_file = Path(req.plan_path).expanduser() if req.plan_path else None
+    if plan_file and not plan_file.is_file():
+        raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
+    if plan_file or req.context == "fresh":
         bundle = assemble_plan_bundle(
             req.identity,
             req.facts,
