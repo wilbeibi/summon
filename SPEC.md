@@ -58,14 +58,19 @@ Each list is sorted newest first and capped by `--limit` (default 20).
 
 ## 5. Cost Controls & Parallel Panel Execution
 
-### 5.1 Cost Controls
+### 5.1 Context
+- **`--context fresh`** (default) sends the question, `--reconcile` evidence, and the `--plan` file. `summon` still reads the session for the caller's model, which `skip_models` needs, and records the session id in the ledger; it sends no other session or Git content. A request with none of the three inputs exits `2`.
+- **`--context summary`** adds a bounded session summary and Git status. With `--plan`, it adds only the latest user request. `--session`, `--tool`, and `--path` describe the session, so they require this mode.
+- `--context` does not change the advisor's tools or the instruction files its CLI loads. Stop hooks call no advisor and always read the full turn.
+
+### 5.2 Cost Controls
 - `claude` subprocesses strip `ANTHROPIC_API_KEY`, pass `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` (disabling nested internal `/advisor` calls), and pass `--effort <advisor.effort>`.
 - `codex` subprocesses pass `-c model_reasoning_effort="<advisor.effort>"`.
 - `agy` subprocesses pass `--effort <advisor.effort>`.
-- **`--plan <file>`**: Reads `<file>` (capped at 24,000 chars) into `<plan_document>`, omits multi-turn session tool-call chatter to save input quota, and defaults to **`--no-tools`** (single-pass critique, zero repo-crawling turns) unless `--with-tools` is explicitly passed.
+- **`--plan <file>`**: Reads `<file>` (capped at 24,000 chars; a longer file prints a warning) into `<plan_document>`, omits multi-turn session tool-call chatter to save input quota, and defaults to **`--no-tools`** (single-pass critique, zero repo-crawling turns) unless `--with-tools` is explicitly passed.
 - **`--no-tools`**: Disables read-only repo tools (`claude --tools ""`, `agy` denying `read_file(/)`, `codex` prompt-only check) for fast, predictable single-turn cost.
 
-### 5.2 Parallel Panel Synthesis
+### 5.3 Parallel Panel Synthesis
 When `len(selected_advisors) > 1`:
 - Advisors execute concurrently in a thread pool (`max_workers = len(selected_advisors)`), each in its own POSIX process group.
 - Verdict lattice: `RETHINK (3) > ADJUST (2) > PROCEED (1)`.
@@ -95,7 +100,8 @@ summon miss "<note>"                        Record a consultation that should ha
 Key flags on `review`:
 - `--topic <name>`: Route by role name or alias (`oracle`, `critic`, `prose`, `computer-use`; aliases such as `plan`, `infra`, `adversarial`).
 - `--to <a[,b]>`: Target one or more advisors.
-- `--plan <path>`: Review a plan Markdown file in low-cost single-pass mode.
+- `--plan <path>`: Review a plan, diff, or other text file in low-cost single-pass mode.
+- `--context fresh|summary`: Send only the request (default), or add a session and Git summary.
 - `--no-tools` / `--with-tools`: Explicitly disable or enable advisor repo-reading tools.
 - `--reconcile <evidence>`: Send primary evidence that contradicts earlier advice.
 - `--dry-run`: Print the route, contract, and bundle without calling an advisor.

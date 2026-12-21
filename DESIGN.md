@@ -18,7 +18,7 @@ Every architectural choice in `summon` rests on explicit systems-design principl
 
 - **Right layer (`right layer`)**:
   - *Execution*: Delegate advisor turns to installed subscription CLIs (`codex exec`, `claude -p`, `agy -p`) under their native read-only flags instead of re-implementing multi-provider tool loops over API keys. Frontier models often run on flat-rate CLI subscriptions (`ChatGPT`, `Claude Pro/Max`, `Antigravity`), whereas API keys bill per token.
-  - *Context*: Assemble context from structured session transcripts (via optional `catchup` or direct JSONL `transcript_path` parsing) and Git state rather than terminal viewport scraping or executor self-summaries. The advisor sees the raw facts, not the executor's framing of them.
+  - *Context*: Send only the question, evidence, and file the caller names. The advisor reads the repository itself, so it does not inherit the executor's framing, and session content leaves the machine only on request. `--context summary` adds context from structured session transcripts (via optional `catchup` or direct JSONL `transcript_path` parsing) and Git state, never from terminal viewport scraping.
   - *Multiplexers*: Keep `summon` as a plain CLI usable identically in SSH, tmux, or bare shells without terminal-viewport scraping.
   - *Delegated edits*: Handing work to another agent belongs to the agent's own subagents or an orchestrator. `summon` only reviews.
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
@@ -79,7 +79,7 @@ The agent writes ratings and misses itself when the outcome is clear (`agent:` n
 Even on flat-rate subscriptions (`Claude Pro/Max`, `ChatGPT`, `Antigravity`), 5-hour and 7-day rolling windows are finite. The person who triggers each review is the budget; `summon` adds no call caps.
 
 1. **Nested-advisor suppression**: `claude` subprocesses receive `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` so an advisor call never triggers inner `/advisor` calls.
-2. **Plan-focused light mode (`--plan <file>` / `--no-tools`)**: Reviewing a written plan (`--plan DESIGN.md`) sends only the plan document, user goal, and compact Git status with repo-crawling tools disabled by default (`--no-tools`), completing in a single forward pass (~3-5k input tokens per model) instead of multi-turn repo crawling.
+2. **Plan-focused light mode (`--plan <file>` / `--no-tools`)**: Reviewing a written plan (`--plan DESIGN.md`) sends only the plan document and the question with repo-crawling tools disabled by default (`--no-tools`), completing in a single forward pass (~3-5k input tokens per model) instead of multi-turn repo crawling.
 3. **Targeted multi-advisor fan-out (`fanout = 2` / `--to fable,codex-astra`)**: Parallel consultation across multiple advisors runs concurrently in separate process groups and merges deterministically in Python (`UNANIMOUS` / `SPLIT` / `PARTIAL` lattice) at zero extra LLM synthesis cost.
 
 ### Failure and Edge-Case Walk

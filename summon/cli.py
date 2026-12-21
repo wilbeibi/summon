@@ -20,7 +20,7 @@ from .adapters import (
     collect_turn_facts,
     detect_caller_from_env,
 )
-from .bundle import CallerIdentity, TurnFacts
+from .bundle import MAX_PLAN_CHARS, CallerIdentity, TurnFacts
 from .config import Config, ConfigError, config_dir, load_config
 from .engine import ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation
 from .failures import collect_failures
@@ -220,7 +220,7 @@ def _run_and_print(ledger: Ledger, req: ConsultRequest, g: dict[str, Any]) -> in
     adv_labels = ", ".join(f"{s.advisor_id}({s.runner}:{s.model})" for s in req.decision.advisors)
     mode_tag = "plan/no-tools" if req.access == "no_tools" else "repo-readonly"
     _eprint(
-        f"[summon] route={req.decision.route_name} ({req.decision.matched_by}) -> [{adv_labels}] mode={mode_tag}",
+        f"[summon] route={req.decision.route_name} ({req.decision.matched_by}) -> [{adv_labels}] mode={mode_tag} context={req.context} cwd={req.identity.cwd}",
         quiet=g["quiet"],
     )
     panel = execute_consultation(ledger, req)
@@ -334,6 +334,8 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
     p.add_argument("--no-tools", action="store_true", help="Single-pass critique with advisor repo tools disabled (lowest cost)")
     p.add_argument("--with-tools", action="store_true", help="Enable read-only repo tools even when --plan is passed")
     p.add_argument("--timeout", type=int, default=0, help="Override advisor timeout in seconds")
+    p.add_argument("--context", choices=["fresh", "summary"], default="fresh",
+                   help="What to send: only the question, evidence, and --plan file (fresh, default), or also a session and Git summary")
     p.add_argument("--dry-run", action="store_true", help="Build context bundle and resolve route without calling advisor")
     p.add_argument("-f", "--force", action="store_true", help="Run even when ADVISE_DEPTH marks a nested call")
     if g["help"]:
@@ -356,11 +358,23 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
         if not pfile.is_file():
             raise ConfigError(f"plan file not found at {pfile}. Pass an existing file to --plan.")
         plan_path_str = str(pfile.resolve())
+        size = len(pfile.read_text(encoding="utf-8", errors="replace"))
+        if size > MAX_PLAN_CHARS:
+            _eprint(f"[summon] {pfile} has {size} characters; advisors see only the first {MAX_PLAN_CHARS}.")
+
+    if ns.context == "fresh":
+        if not (question or plan_path_str or ns.reconcile.strip()):
+            raise ConfigError("nothing to review. Pass a question or --plan <file>, or use --context summary to review the current turn.")
+        if ns.session or ns.tools or ns.paths:
+            raise ConfigError("--session, --tool, and --path describe the session, which is sent only with --context summary.")
 
     access = "no_tools" if (ns.no_tools or (plan_path_str and not ns.with_tools)) else "readonly"
 
     detected = detect_caller_from_env(cwd_override=ns.cwd)
     identity, facts = _resolve_caller_and_facts(ns, detected)
+    if ns.context == "fresh":
+        # The session still names the caller's model, so skip_models can exclude it. Nothing else is kept.
+        facts = TurnFacts(caller_model=facts.caller_model)
     rctx = RoutingContext(
         caller=identity.caller,
         caller_model=ns.model_hint.strip() or facts.caller_model or identity.caller_model,
@@ -376,6 +390,7 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
         reconcile=ns.reconcile,
         plan_path=plan_path_str,
         access=access,
+        context=ns.context,
         timeout_override=ns.timeout,
         trigger="reconcile" if ns.reconcile.strip() else "ask:direct",
     )
@@ -391,6 +406,8 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
                         "advisors": list(decision.advisor_ids),
                         "access": access,
                         "no_tools": access == "no_tools",
+                        "context": req.context,
+                        "cwd": identity.cwd,
                         "contract": contract,
                         "bundle": bundle,
                     },
@@ -399,7 +416,7 @@ def _cmd_review(rest: list[str], g: dict[str, Any], config: Config, ledger: Ledg
                 )
             )
         else:
-            print(f"# Route: {decision.route_name} ({decision.matched_by}) -> {','.join(decision.advisor_ids)} [access={access}]\n")
+            print(f"# Route: {decision.route_name} ({decision.matched_by}) -> {','.join(decision.advisor_ids)} [access={access}]\n# Context: {req.context}; cwd: {identity.cwd}\n")
             print(contract)
             print()
             print(bundle)

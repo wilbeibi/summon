@@ -255,7 +255,7 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
 
 class ParallelPanelTests(unittest.TestCase):
     def test_parallel_panel_runs_concurrently_and_logs_question_and_advice(self) -> None:
-        # Oracle: SPEC.md Section 5.2 (fanout-2 route runs both advisors concurrently, SPLIT lattice, one panel id)
+        # Oracle: SPEC.md Section 5.3 (fanout-2 route runs both advisors concurrently, SPLIT lattice, one panel id)
         # and Section 4 (each consult row keeps the question and the advisor's own text).
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -349,6 +349,79 @@ class ParallelPanelTests(unittest.TestCase):
             self.assertEqual([r["status"] for r in rows], ["ok", "ok"])
             self.assertEqual(rows[0]["head_sha"], reviewed)
             self.assertNotIn("head_sha", rows[1])
+
+
+class ContextPolicyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # A Codex caller whose session (read through a fake catchup) names its model and holds a sentinel.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        for name, body in (
+            ("catchup", "printf -- '---\\nmodel: gpt-5.4\\n---\\n\\n## 1. user | now\\n\\nSESSION_SENTINEL\\n'"),
+            ("claude", "echo 'VERDICT: PROCEED'"),
+        ):
+            (fake_bin / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            (fake_bin / name).chmod(0o755)
+        (self.root / "config.toml").write_text(
+            '[defaults]\nadvisors = ["same", "other"]\n'
+            '[advisors.same]\nrunner = "codex"\nmodel = "gpt-5.4"\nskip_callers = []\nskip_models = ["gpt-5.4*"]\n'
+            '[advisors.other]\nrunner = "claude"\nmodel = "opus"\nskip_callers = []\n', encoding="utf-8",
+        )
+        self.env = {
+            "HOME": str(self.root),
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+            "SUMMON_CONFIG_DIR": str(self.root),
+            "SUMMON_STATE_DIR": str(self.root / "state"),
+            "CODEX_THREAD_ID": "thread-1",
+        }
+
+    def _review(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, BIN_SUMMON, "--json", "review", "--cwd", str(ROOT), *args],
+            capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL,
+        )
+
+    def test_session_and_git_state_are_sent_only_with_context_summary(self) -> None:
+        plan = self.root / "PLAN.md"
+        plan.write_text("PLAN_TEXT", encoding="utf-8")
+        for flags, sends_session in (([], False), (["--context", "summary"], True)):
+            for plan_flags in ([], ["--plan", str(plan)]):
+                with self.subTest(flags=flags, plan=bool(plan_flags)):
+                    run = self._review("--dry-run", *flags, *plan_flags, "MY_QUESTION")
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    data = json.loads(run.stdout)
+                    self.assertIn("MY_QUESTION", data["bundle"])
+                    self.assertEqual("PLAN_TEXT" in data["bundle"], bool(plan_flags))
+                    self.assertEqual("SESSION_SENTINEL" in data["bundle"], sends_session)
+                    self.assertEqual("<git_workspace>" in data["bundle"], sends_session and not plan_flags)
+                    self.assertEqual(data["context"], "summary" if sends_session else "fresh")
+                    self.assertEqual(data["advisors"], ["other"], "the caller's own model must stay excluded")
+
+    def test_fresh_review_still_counts_as_a_consultation_of_its_session(self) -> None:
+        run = self._review("Check it")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        row = json.loads((self.root / "state" / "events.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual((row["session_id"], row["caller_model"]), ("thread-1", "gpt-5.4"))
+
+    def test_fresh_refuses_requests_that_need_the_session(self) -> None:
+        for args in ([], ["--session", "s", "q"], ["--tool", "edit", "q"], ["--path", "a.py", "q"]):
+            with self.subTest(args=args):
+                run = self._review("--dry-run", *args)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn("--context summary", run.stderr)
+                self.assertEqual(self._review("--dry-run", "--context", "summary", *args).returncode, 0)
+
+    def test_a_plan_cut_at_the_cap_is_reported(self) -> None:
+        plan = self.root / "change.diff"
+        for size, warned in ((24_000, False), (24_001, True)):
+            with self.subTest(size=size):
+                plan.write_text("x" * size, encoding="utf-8")
+                run = self._review("--dry-run", "--plan", str(plan), "Check it")
+                self.assertEqual("first 24000" in run.stderr, warned, run.stderr)
+                self.assertEqual("[plan truncated]" in run.stdout, warned)
 
 
 class TurnLedgerAndDirtyRepoBoundaryTests(unittest.TestCase):
