@@ -39,7 +39,7 @@ Every row is appended once and never rewritten.
 
 | `kind` | Writer | Fields beyond `at` |
 |---|---|---|
-| `consult` | `summon review`, one row per advisor | `advice_id`, `panel_id`, `trigger`, `caller`, `caller_model`, `session_id`, `turn_key`, `cwd`, `route`, `matched_by`, `panel_size`, `panel_agreement`, `advisor`, `runner`, `advisor_model`, `access`, `no_tools`, `plan_path`, `question`, `status`, `verdict`, `duration_ms`, `exit_code`, `output` (the advisor's text, capped at 8,000 chars), and `reconcile` / `error_message` when present |
+| `consult` | `summon review`, one row per advisor | `advice_id`, `panel_id`, `trigger`, `caller`, `caller_model`, `session_id`, `turn_key`, `cwd`, `route`, `matched_by`, `panel_size`, `panel_agreement`, `advisor`, `runner`, `advisor_model`, `access`, `no_tools`, `plan_path`, `question`, `status`, `verdict`, `duration_ms`, `exit_code`, `output` (the advisor's text, capped at 8,000 chars), and `reconcile` / `error_message` / `head_sha` when present. `head_sha` is the commit checked out in `cwd` when the review started |
 | `rating` | `summon rate <advice_id> useful\|noise [--note]` | `advice_id`, `label`, `note` |
 | `miss` | `summon miss "<note>"` | `miss_id`, `caller`, `caller_model`, `session_id`, `cwd`, `transcript_path`, `note` |
 | `gate` | `summon hook stop`, one row per finished turn | `caller`, `caller_model`, `session_id`, `turn_key`, `cwd`, `triggered`, `reason`, `tools_used`, `edited_files`, `ran_verification`, `tail_failures` |

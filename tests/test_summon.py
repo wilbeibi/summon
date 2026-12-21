@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -314,6 +315,40 @@ class ParallelPanelTests(unittest.TestCase):
             self.assertEqual(by_advisor["opus"]["output"], opus_text)
             self.assertEqual(by_advisor["gemini"]["output"], gemini_text)
             self.assertEqual({e["question"] for e in events}, {"Check plan"})
+
+
+    def test_consult_row_names_the_commit_checked_out_when_the_review_started(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo, plain, fake_bin = tmp_path / "repo", tmp_path / "plain", tmp_path / "bin"
+            for d in (repo, plain, fake_bin):
+                d.mkdir()
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "reviewed"], check=True)
+            reviewed = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+            # The advisor's checkout moves mid-review; the row must keep the commit it started from.
+            (fake_bin / "claude").write_text(
+                f"#!/bin/sh\n{shlex.join(git)} commit -q --allow-empty -m later\necho 'VERDICT: PROCEED'\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "claude").chmod(0o755)
+            env = {
+                "HOME": str(tmp_path),
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "SUMMON_CONFIG_DIR": str(tmp_path / "empty_cfg"),
+                "SUMMON_STATE_DIR": str(tmp_path / "state"),
+            }
+            for cwd in (repo, plain):
+                proc = subprocess.run(
+                    [sys.executable, BIN_SUMMON, "review", "--caller", "codex", "--to", "fable", "--cwd", str(cwd), "Check it"],
+                    capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = [json.loads(ln) for ln in (tmp_path / "state" / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([r["status"] for r in rows], ["ok", "ok"])
+            self.assertEqual(rows[0]["head_sha"], reviewed)
+            self.assertNotIn("head_sha", rows[1])
 
 
 class TurnLedgerAndDirtyRepoBoundaryTests(unittest.TestCase):

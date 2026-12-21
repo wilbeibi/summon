@@ -91,6 +91,7 @@ class Ledger:
         duration_ms: int,
         exit_code: int,
         error_message: str = "",
+        head_sha: str = "",
     ) -> dict[str, Any]:
         row: dict[str, Any] = {
             "kind": "consult",
@@ -124,6 +125,8 @@ class Ledger:
             row["reconcile"] = reconcile
         if error_message:
             row["error_message"] = error_message[:400]
+        if head_sha:
+            row["head_sha"] = head_sha
         self.append(row)
         return row
 
