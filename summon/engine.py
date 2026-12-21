@@ -356,7 +356,18 @@ def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
     return bundle, contract
 
 
+def _git_head(cwd: str) -> str:
+    """Commit checked out in cwd, or "" outside a repository."""
+    try:
+        proc = subprocess.run(["git", "-C", cwd or ".", "rev-parse", "--verify", "-q", "HEAD"],
+                              capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip()
+
+
 def execute_consultation(ledger: Ledger, req: ConsultRequest) -> PanelResult:
+    head_sha = _git_head(req.identity.cwd)  # before the call: a commit made during the review was not reviewed
     bundle, contract = build_bundle_and_contract(req)
     panel = run_panel(
         req.decision.advisors,
@@ -393,5 +404,6 @@ def execute_consultation(ledger: Ledger, req: ConsultRequest) -> PanelResult:
             duration_ms=res.duration_ms,
             exit_code=res.exit_code,
             error_message=res.error_message,
+            head_sha=head_sha,
         )
     return panel
