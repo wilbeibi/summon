@@ -32,7 +32,7 @@ summon review --topic plan --plan PLAN.md "Check controls, invariants, and edge 
 summon review --to fable,codex-astra --plan DESIGN.md "Stress-test invariants"
 ```
 
-The advisor sees only the question, `--reconcile` evidence, and the `--plan` file, so make the question self-contained. Add `--context summary` when the user wants the current turn reviewed; it also sends a session and Git summary.
+The advisor sees only the question, `--reconcile` evidence, and the `--plan` file, so make the question self-contained: say what the work promises, what is already settled or accepted, and what changed since the last round. Add `--context summary` when the user wants the current turn reviewed; it also sends a session and Git summary.
 
 `--plan` turns repository tools off. Add `--with-tools` to let the advisor read the repository.
 
@@ -48,6 +48,8 @@ If `summon` warns that the file was cut, split the diff by path and review each 
 ## Weighing and Reconciling Advice
 
 - When a multi-advisor panel returns `agreement: SPLIT`, compare the cited `path:line` evidence from each advisor rather than averaging opinions.
+- Read `NOT_CHECKED` before you rely on a `PROCEED`: it names what the advisor could not see.
+- Check a `[blocks]` finding against the code before you act on it. The advisor can flag a deliberate choice.
 - A passing self-written unit test does not refute an advisor's architectural finding.
 - If file contents or command output contradict an advisor's claim, tell the user and suggest one follow-up: `summon review --to <advisor> --reconcile "<evidence>"`. Include the original question and the advisor's finding in the follow-up. The advisor does not remember its last answer.
 

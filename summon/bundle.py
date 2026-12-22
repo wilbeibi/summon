@@ -231,11 +231,11 @@ def collect_git_summary(cwd: str, turn_edited_files: list[str], max_diff_chars: 
 
 
 def build_advisor_contract(focus: str = "", no_tools: bool = False) -> str:
-    focus_line = f"\nDomain focus: {focus}\n" if focus else "\n"
+    focus_line = f"\nDomain focus: {focus}\n" if focus else ""
     tool_line = (
         "Evaluate using ONLY the provided <bundle_data> in a single pass; do not attempt tool calls.\n"
         if no_tools
-        else "You may inspect repository files using your read-only tools when needed to verify callers, schemas, or invariants.\n"
+        else "You may inspect repository files using your read-only tools. Open each line you cite before you report it.\n"
     )
     return (
         "You are an independent, read-only cross-model technical advisor reviewing another agent's work.\n"
@@ -243,10 +243,19 @@ def build_advisor_contract(focus: str = "", no_tools: bool = False) -> str:
         f"{tool_line}"
         "Do NOT modify any files or run mutating commands.\n"
         f"{focus_line}"
-        "Reply in concise plain text (under 400 tokens) using EXACTLY these four sections:\n"
-        "VERDICT: PROCEED | ADJUST | RETHINK\n"
-        "FINDINGS:\n"
-        "- [path:line or [inference]] Concrete defect, missed constraint, or verification result (at most 3 bullets; write 'none' if clean).\n"
+        "\n"
+        "Report the defects this work introduces: the wrong outcome, and the input or sequence that triggers it. "
+        "Skip older problems it does not touch, style unless the focus or question asks for it, and anything the "
+        "question calls settled unless it breaks what the work promises. "
+        "If a comment or document gives the reason for a choice, report it only when you can show the reason is wrong. "
+        "Finding nothing is a normal result; do not invent concerns.\n"
+        "\n"
+        "Reply in concise plain text (under 600 tokens) using EXACTLY these five sections:\n"
+        "VERDICT: PROCEED (nothing blocks) | ADJUST (fix the blocking findings first) | RETHINK (wrong approach, or "
+        "unsafe to go ahead). Write the one word, then one sentence that answers the question.\n"
+        "FINDINGS: every blocking defect, then at most 2 minor ones, or 'none'. Things you checked and found correct are not findings.\n"
+        "- [blocks|minor] [path:line or inference] Defect and what triggers it.\n"
+        "NOT_CHECKED: what the answer depends on that you could not open, run, or see in full, or 'none'.\n"
         "NEXT: Single smallest action at the owning layer, or 'none'.\n"
         "IGNORE_IF: Explicit empirical condition under which the caller should disregard this advice, or 'none'."
     )

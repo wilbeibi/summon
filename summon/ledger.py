@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import state_dir
 
-# Advice is short by contract (under 400 tokens); the cap only bounds a runaway advisor.
+# Advice is short by contract (under 600 tokens); the cap only bounds a runaway advisor.
 MAX_STORED_OUTPUT_CHARS = 8_000
 
 

@@ -207,7 +207,7 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
                 "import json, sys\n"
                 f"open({str(argv_log)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:], 'stdin': sys.stdin.read()}}))\n"
                 "print('progress chatter on stdout')\n"
-                "open(sys.argv[sys.argv.index('-o') + 1], 'w').write('VERDICT: RETHINK\\nFINDINGS:\\n- none')\n",
+                "open(sys.argv[sys.argv.index('-o') + 1], 'w').write('VERDICT: RETHINK. The lock leaks.\\nFINDINGS: none')\n",
                 encoding="utf-8",
             )
             fake_codex.chmod(0o755)
@@ -219,7 +219,7 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
                 os.environ["PATH"] = old_path
 
             self.assertEqual((res.status, res.verdict), ("ok", "RETHINK"), res.error_message)
-            self.assertEqual(res.raw_output, "VERDICT: RETHINK\nFINDINGS:\n- none")
+            self.assertEqual(res.raw_output, "VERDICT: RETHINK. The lock leaks.\nFINDINGS: none")
             seen = json.loads(argv_log.read_text())
             self.assertEqual(seen["argv"][seen["argv"].index("-s") + 1], "read-only")
             self.assertEqual(seen["stdin"], "SYS\n\nBUNDLE")

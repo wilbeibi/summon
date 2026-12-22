@@ -14,8 +14,10 @@ Agent: (calls two providers in parallel, read-only)
 
 PANEL VERDICT: ADJUST (agreement: SPLIT — codex-astra=ADJUST, carbon=PROCEED)
 === [1/2] codex-astra (codex:gpt-6.2-astra · 14210 ms · verdict=ADJUST) ===
+VERDICT: ADJUST. The claim lock can outlive its owner.
 FINDINGS:
-- [DESIGN.md:54] Timeout exit path leaves stale lock if parent receives SIGKILL.
+- [blocks] [DESIGN.md:54] The lock file stays behind when SIGKILL hits the parent before the timeout exit path runs.
+NOT_CHECKED: none
 NEXT: Replace lock file with atomic O_CREAT|O_EXCL claim file per turn.
 ```
 

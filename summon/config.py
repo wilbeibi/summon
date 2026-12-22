@@ -29,7 +29,7 @@ model = "fable"
 effort = "high"
 skip_callers = []
 skip_models = ["*fable*"]
-timeout_seconds = 180
+timeout_seconds = 300
 
 [advisors.codex]
 runner = "codex"
@@ -45,7 +45,7 @@ model = "gpt-6.2-astra"
 effort = "high"
 skip_callers = ["codex"]
 skip_models = []
-timeout_seconds = 180
+timeout_seconds = 300
 
 [advisors.carbon]
 runner = "agy"
@@ -53,7 +53,7 @@ model = "gemini-4-carbon"
 effort = "high"
 skip_callers = ["agy"]
 skip_models = []
-timeout_seconds = 180
+timeout_seconds = 300
 
 [advisors.neon]
 runner = "agy"
@@ -61,7 +61,7 @@ model = "gemini-4-neon"
 effort = "high"
 skip_callers = ["agy"]
 skip_models = []
-timeout_seconds = 180
+timeout_seconds = 300
 
 [[routes]]
 name = "oracle"
