@@ -1,0 +1,31 @@
+README.md
+  s_de0c03437cd04f::t_2533a92b9f58c0 17,19-20
+config.example.toml
+  s_de0c03437cd04f::t_4ee604ab32b499 29,45,53,61
+skills/summon/SKILL.md
+  s_de0c03437cd04f::t_465d7fbdbea09a 35,51-52
+summon/bundle.py
+  s_de0c03437cd04f::t_4157c1314e07f3 234,238,246-258
+summon/config.py
+  s_de0c03437cd04f::t_5249ef7ee3b816 32,48,56,64
+summon/ledger.py
+  s_de0c03437cd04f::t_0610ee7e8571db 14
+tests/test_summon.py
+  s_de0c03437cd04f::t_ea2488f7840e9a 210,222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f03dcacdc636e7c17a4d5a31729c417e059c51c4",
+  "prompts": {},
+  "sessions": {
+    "s_de0c03437cd04f": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a29be9-65bd-70f2-9e92-8c5d0a45c598",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Hongyi Shen <wilbeibi@gmail.com>"
+    }
+  }
+}
