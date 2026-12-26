@@ -45,10 +45,14 @@ summon review --topic critic --plan /tmp/change.diff --with-tools "Which callers
 
 If `summon` warns that the file was cut, split the diff by path and review each part.
 
+## When an Advisor Fails
+
+If an advisor returns an error, or `verdict=none` with text that reads like a CLI error, run `summon doctor`. It checks sign-in, configured models, and agy quota without a model call. Tell the user which check failed and the fix it prints. Do not sign in, change `config.toml`, or switch to another advisor unless the user asks. If the advisor timed out, report the timeout. Doctor does not explain timeouts.
+
 ## Weighing and Reconciling Advice
 
 - When a multi-advisor panel returns `agreement: SPLIT`, compare the cited `path:line` evidence from each advisor rather than averaging opinions.
-- `verdict=none` means the advisor's text has no verdict line. Read the text: it may be a CLI error, such as an exhausted quota, instead of advice.
+- `verdict=none` means the advisor's text has no verdict line. Read the text: it may be a CLI error, such as an exhausted quota, instead of advice (see "When an Advisor Fails").
 - Read `NOT_CHECKED` before you rely on a `PROCEED`: it names what the advisor could not see.
 - Check a `[blocks]` finding against the code before you act on it. The advisor can flag a deliberate choice.
 - A passing self-written unit test does not refute an advisor's architectural finding.
