@@ -75,9 +75,10 @@ When `len(selected_advisors) > 1`:
 - Advisors execute concurrently in a thread pool (`max_workers = len(selected_advisors)`), each in its own POSIX process group.
 - Verdict lattice: `RETHINK (3) > ADJUST (2) > PROCEED (1)`.
 - Agreement classification:
-  - `UNANIMOUS` when all succeeded advisors return the same `VERDICT`.
-  - `SPLIT` when succeeded advisors return different `VERDICT` values.
-  - `PARTIAL` when at least one advisor failed or timed out.
+  - `UNANIMOUS` when every advisor returns the same `VERDICT`.
+  - `SPLIT` when every advisor returns a `VERDICT` and they differ.
+  - `PARTIAL` when at least one advisor failed, timed out, or answered without a `VERDICT` line.
+- An answer without a `VERDICT` line has `verdict = null` (shown as `none`) and keeps `status = "ok"`; its text is still printed, because it may be a CLI error rather than advice. `summon` never fills in a verdict. This also holds for a single advisor.
 - Output header:
   `PANEL VERDICT: <worst_verdict> (agreement: UNANIMOUS|SPLIT|PARTIAL — codex-astra=..., carbon=...)` followed by each advisor's full structured response.
 

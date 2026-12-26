@@ -69,13 +69,15 @@ class ConsultRequest:
     trigger: str = "ask:direct"
 
 
-def parse_verdict(text: str, default_when_nonempty: str | None = "ADJUST") -> str | None:
-    if not text or not text.strip():
-        return None
+def parse_verdict(text: str) -> str | None:
+    """The advisor's own verdict, or None: text without a VERDICT line may be a CLI error, not advice."""
     m = _VERDICT_RE.search(text)
-    if m:
-        return m.group(1).upper()
-    return default_when_nonempty
+    return m.group(1).upper() if m else None
+
+
+def outcome_label(status: str, verdict: str | None) -> str:
+    """One word for what an advisor returned: its verdict, "none" for an answer without one, or the failure."""
+    return (verdict or "none") if status == "ok" else status
 
 
 def _kill_process_group(proc: subprocess.Popen[str]) -> None:
@@ -250,12 +252,9 @@ def synthesize_panel_output(
             duration_ms=elapsed_ms,
         )
 
-    ok_pairs = [(spec, r) for spec, r in pairs if r.status == "ok" and r.verdict]
-    breakdown = ", ".join(
-        f"{spec.advisor_id}={r.verdict if r.status == 'ok' else r.status}"
-        for spec, r in pairs
-    )
-    if not ok_pairs:
+    verdicts = [r.verdict for _, r in pairs if r.status == "ok" and r.verdict]
+    breakdown = ", ".join(f"{spec.advisor_id}={outcome_label(r.status, r.verdict)}" for spec, r in pairs)
+    if all(r.status != "ok" for _, r in pairs):
         errs = "; ".join(f"{spec.advisor_id}: {r.error_message or r.status}" for spec, r in pairs)
         return PanelResult(
             panel_id=pid,
@@ -266,23 +265,22 @@ def synthesize_panel_output(
             duration_ms=elapsed_ms,
         )
 
-    worst_verdict = max(ok_pairs, key=lambda item: _VERDICT_RANK.get(item[1].verdict or "ADJUST", 2))[1].verdict
-    distinct_verdicts = {r.verdict for _, r in ok_pairs}
-    if len(ok_pairs) < len(pairs):
+    worst_verdict = max(verdicts, key=_VERDICT_RANK.__getitem__, default=None)
+    if len(verdicts) < len(pairs):
         agreement = "PARTIAL"
-    elif len(distinct_verdicts) == 1:
+    elif len(set(verdicts)) == 1:
         agreement = "UNANIMOUS"
     else:
         agreement = "SPLIT"
 
-    lines = [f"PANEL VERDICT: {worst_verdict} (agreement: {agreement} — {breakdown})"]
+    lines = [f"PANEL VERDICT: {worst_verdict or 'none'} (agreement: {agreement} — {breakdown})"]
     if agreement == "SPLIT":
         lines.append("NOTE: Advisors disagreed. Weigh concrete path:line evidence below before acting.")
     lines.append("")
 
     total = len(pairs)
     for idx, (spec, r) in enumerate(pairs, start=1):
-        tag = f"verdict={r.verdict}" if r.status == "ok" else f"status={r.status}"
+        tag = f"{'verdict' if r.status == 'ok' else 'status'}={outcome_label(r.status, r.verdict)}"
         lines.append(f"=== [{idx}/{total}] {spec.advisor_id} ({spec.runner}:{spec.model} · {r.duration_ms} ms · {tag}) ===")
         lines.append(r.raw_output if r.raw_output else f"(error: {r.error_message})")
         if idx < total:

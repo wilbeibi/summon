@@ -321,6 +321,41 @@ class ParallelPanelTests(unittest.TestCase):
             self.assertEqual(by_advisor["gemini"]["output"], gemini_text)
             self.assertEqual({e["question"] for e in events}, {"Check plan"})
 
+    def test_an_answer_without_a_verdict_line_is_never_given_one(self) -> None:
+        # Oracle: SPEC.md Section 5.3 (no VERDICT line -> verdict null, PARTIAL in a panel, text still printed).
+        quota = "Error: RESOURCE_EXHAUSTED: quota exhausted"
+        proceed = "VERDICT: PROCEED. Nothing blocks."
+        cases = [
+            # (targets, claude prints, agy prints, agreement, verdict, stderr/output label)
+            ("opus", quota, "", "SINGLE", None, "verdict=none"),
+            ("opus,gemini", quota, proceed, "PARTIAL", "PROCEED", "opus=none, gemini=PROCEED"),
+            ("opus,gemini", quota, quota, "PARTIAL", None, "PANEL VERDICT: none"),
+        ]
+        for targets, claude_text, agy_text, want_agreement, want_verdict, want_label in cases:
+            with self.subTest(targets=targets, agy=agy_text), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                for name, text in (("claude", claude_text), ("agy", agy_text)):
+                    (tmp_path / name).write_text(f"#!/bin/sh\necho '{text}'\n", encoding="utf-8")
+                    (tmp_path / name).chmod(0o755)
+                env = {
+                    "HOME": tmp,
+                    "PATH": f"{tmp}:/usr/bin:/bin",
+                    "SUMMON_STATE_DIR": str(tmp_path / "state"),
+                }
+                argv = [sys.executable, BIN_SUMMON, "--config", str(ROOT / "tests" / "fixtures" / "routes.toml")]
+                run = subprocess.run(
+                    [*argv, "review", "--to", targets, "check"], capture_output=True, text=True, env=env, cwd=tmp
+                )
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(want_label, run.stderr + run.stdout)
+                self.assertIn(quota, run.stdout)
+                rows = [json.loads(line) for line in (tmp_path / "state" / "events.jsonl").read_text().splitlines()]
+                self.assertEqual({r["panel_agreement"] for r in rows}, {want_agreement})
+                self.assertEqual((rows[0]["advisor"], rows[0]["status"], rows[0]["verdict"]), ("opus", "ok", None))
+                as_json = subprocess.run(
+                    [*argv, "--json", "review", "--to", targets, "check"], capture_output=True, text=True, env=env, cwd=tmp
+                )
+                self.assertEqual(json.loads(as_json.stdout)["verdict"], want_verdict)
 
     def test_consult_row_names_the_commit_checked_out_when_the_review_started(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

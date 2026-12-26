@@ -48,6 +48,7 @@ If `summon` warns that the file was cut, split the diff by path and review each 
 ## Weighing and Reconciling Advice
 
 - When a multi-advisor panel returns `agreement: SPLIT`, compare the cited `path:line` evidence from each advisor rather than averaging opinions.
+- `verdict=none` means the advisor's text has no verdict line. Read the text: it may be a CLI error, such as an exhausted quota, instead of advice.
 - Read `NOT_CHECKED` before you rely on a `PROCEED`: it names what the advisor could not see.
 - Check a `[blocks]` finding against the code before you act on it. The advisor can flag a deliberate choice.
 - A passing self-written unit test does not refute an advisor's architectural finding.

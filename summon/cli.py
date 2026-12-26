@@ -22,7 +22,7 @@ from .adapters import (
 )
 from .bundle import MAX_PLAN_CHARS, CallerIdentity, TurnFacts
 from .config import Config, ConfigError, config_dir, load_config
-from .engine import ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation
+from .engine import ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation, outcome_label
 from .failures import collect_failures
 from .hook import handle_stop_hook
 from .ledger import Ledger
@@ -209,7 +209,7 @@ def _print_panel_result(panel: PanelResult, decision: RouteDecision, g: dict[str
     if not g["plain"]:
         ids = ",".join(r.advice_id for r in panel.results)
         _eprint(
-            f"[summon] panel={panel.panel_id} ids={ids} verdict={panel.verdict} agreement={panel.agreement} ({panel.duration_ms} ms)",
+            f"[summon] panel={panel.panel_id} ids={ids} verdict={panel.verdict or 'none'} agreement={panel.agreement} ({panel.duration_ms} ms)",
             quiet=g["quiet"],
         )
     print(panel.formatted_output)
@@ -588,7 +588,7 @@ def _cmd_log(rest: list[str], g: dict[str, Any], ledger: Ledger) -> int:
             print(
                 f"{at}  consult  {r.get('advice_id','')}  "
                 f"{r.get('caller','?')}->{r.get('advisor','?')} [{r.get('route','?')}]  "
-                f"verdict={r.get('verdict') or r.get('status','?')} ({r.get('duration_ms',0)}ms){err}"
+                f"verdict={outcome_label(r.get('status', '?'), r.get('verdict'))} ({r.get('duration_ms',0)}ms){err}"
             )
         elif kind == "rating":
             note = f"  note={r['note']}" if r.get("note") else ""
