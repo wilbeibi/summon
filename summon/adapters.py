@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from typing import Any
@@ -354,6 +355,22 @@ class CodexAdapter(HarnessAdapter):
         return bool(env_tid and identity.session_id and env_tid != identity.session_id)
 
 
+_AGY_SIGNED_OUT_RE = re.compile(r"please (?:sign|log) in|not (?:signed|logged) in", re.IGNORECASE)
+
+
+def _agy_quota_summary(usage_json: str) -> str:
+    """Remaining quota per model group from `agy usage --output-format json`, or "" when the shape is unknown."""
+    try:
+        groups = json.loads(usage_json)["command"]["data"]["groups"]
+        return "; ".join(
+            f"{group['name']}: "
+            + ", ".join(f"{b['window']} {b['remaining_fraction']:.0%} left" for b in group["buckets"])
+            for group in groups
+        )
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
 class AgyAdapter(HarnessAdapter):
     name = "agy"
     use_scratch_cwd_on_no_tools = True
@@ -363,9 +380,26 @@ class AgyAdapter(HarnessAdapter):
 
     def check_health(self, *, strict: bool) -> tuple[DoctorCheck, bool]:
         bin_path = self.find_bin()
-        if os.path.isfile(bin_path):
-            return DoctorCheck("agy_bin", True, f"found {bin_path}"), True
-        return self._missing_bin_check("agy_bin", "Antigravity CLI (`agy`)", strict=strict)
+        if not os.path.isfile(bin_path):
+            return self._missing_bin_check("agy_bin", "Antigravity CLI (`agy`)", strict=strict)
+        try:
+            # `agy usage` needs a live sign-in and spends no tokens.
+            proc = subprocess.run(
+                [bin_path, "usage", "--output-format", "json"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+            )
+        except Exception as exc:
+            return DoctorCheck("agy_auth", False, f"failed to inspect agy sign-in: {exc}", fix="Run `agy usage`."), False
+        if proc.returncode != 0:
+            detail = (proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}")[:300]
+            if not _AGY_SIGNED_OUT_RE.search(detail):
+                # A signed-in account without a quota summary, a rate limit, or a server error also exits 1.
+                return DoctorCheck("agy_auth", True, f"could not check: {detail}"), True
+            # agy prints the same text when a token refresh fails briefly, so try again before signing in.
+            return DoctorCheck("agy_auth", False, detail, fix="Run `summon doctor` again; if this repeats, run `agy login`."), False
+        quota = _agy_quota_summary(proc.stdout)
+        # Exit 0 with an unknown shape means the output format changed, not that the user signed out.
+        return DoctorCheck("agy_auth", True, f"signed in; {quota}" if quota else "could not check: `agy usage` output not recognized"), True
 
     def check_models(self, models: set[str]) -> DoctorCheck | None:
         try:

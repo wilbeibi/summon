@@ -824,6 +824,36 @@ run_access = "full"
                     self.assertEqual(checks["agy_models"]["ok"], want_ok, checks["agy_models"])
                     self.assertEqual(run.returncode, 0 if want_ok else 1)
 
+    def test_doctor_fails_when_agy_is_signed_out(self) -> None:
+        # Oracle: DESIGN.md Invariant 1 (doctor verifies live auth); signed-in and signed-out replies observed on agy 1.6.4,
+        # the no-quota reply (a signed-in account) taken from Orca's antigravity-usage-error.ts.
+        signed_in = json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 0.58}, {"window": "5h", "remaining_fraction": 1}]}
+        ]}}})
+        cases = [
+            (f"echo '{signed_in}'", True, "weekly 58% left"),
+            ("echo 'Error: Please sign in to view account usage.' >&2; exit 1", False, "Please sign in"),
+            ("echo 'Error: no quota summary is available for this account' >&2; exit 1", True, "could not check"),
+        ]
+        for usage_reply, want_ok, want_detail in cases:
+            with self.subTest(want_detail=want_detail), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                (tmp_path / "agy").write_text(
+                    f"#!/bin/sh\nif [ \"$1\" = usage ]; then {usage_reply}; exit; fi\nprintf 'm-high\\tM (High)\\n'\n", encoding="utf-8"
+                )
+                (tmp_path / "agy").chmod(0o755)
+                cfg = tmp_path / "agy.toml"
+                cfg.write_text('[defaults]\nadvisors = ["a"]\n\n[advisors.a]\nrunner = "agy"\nmodel = "m"\n', encoding="utf-8")
+                run = subprocess.run(
+                    [sys.executable, BIN_SUMMON, "--json", "--config", str(cfg), "doctor"],
+                    capture_output=True, text=True,
+                    env={"HOME": tmp, "PATH": f"{tmp}:/usr/bin:/bin", "SUMMON_NO_UPDATE_CHECK": "1"},
+                )
+                checks = {c["check"]: c for c in json.loads(run.stdout)["checks"]}
+                self.assertEqual(checks["agy_auth"]["ok"], want_ok, checks["agy_auth"])
+                self.assertIn(want_detail, checks["agy_auth"]["detail"])
+                self.assertEqual(run.returncode, 0 if want_ok else 1)
+
     def test_single_advisor_timeout_reports_reason_not_auth(self) -> None:
         # Regression: a lone advisor timing out printed "summon error: . Run `summon doctor`..." (empty reason).
         with tempfile.TemporaryDirectory() as tmp:

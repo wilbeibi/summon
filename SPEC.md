@@ -90,7 +90,7 @@ summon review [options] [question]          Run a read-only single or multi-advi
 summon route [options] [question]           Show which advisors a review would call, without calling them
 summon routes [--json|--plain]              List configured task routes, fanout, and advisor profiles
 summon hook stop [--harness <h>]            Record one row for the finished turn; never blocks
-summon doctor [--json]                      Verify auth modes, binaries, and config; report commits behind upstream
+summon doctor [--json]                      Verify auth modes, binaries, and config; report agy quota and commits behind upstream
 summon log [--limit N] [--gates] [--json]   Inspect consultations, ratings, and misses (--gates adds Stop-hook rows)
 summon log --failures [--limit N] [--json]  Report noise-rated advice, misses, and unconsulted flagged sessions
 summon rate <advice_id> <useful|noise>      Record whether advice changed what was done
