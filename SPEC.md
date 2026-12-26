@@ -65,7 +65,7 @@ Each list is sorted newest first and capped by `--limit` (default 20).
 
 ### 5.2 Cost Controls
 - `claude` subprocesses strip `ANTHROPIC_API_KEY`, pass `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` (disabling nested internal `/advisor` calls), and pass `--effort <advisor.effort>`.
-- `codex` subprocesses pass `-c model_reasoning_effort="<advisor.effort>"`.
+- `codex` subprocesses pass `--effort <advisor.effort>`, and load no user config, execpolicy rule, MCP server, plugin, account connector, or hook (DESIGN.md Section 5, item 2).
 - `agy` subprocesses pass `--effort <advisor.effort>`.
 - **`--plan <file>`**: Reads `<file>` (capped at 24,000 chars; a longer file prints a warning) into `<plan_document>`, omits multi-turn session tool-call chatter to save input quota, and defaults to **`--no-tools`** (single-pass critique, zero repo-crawling turns) unless `--with-tools` is explicitly passed.
 - **`--no-tools`**: Disables read-only repo tools (`claude --tools ""`, `agy` denying `read_file(/)`, `codex` prompt-only check) for fast, predictable single-turn cost.

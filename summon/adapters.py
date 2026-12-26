@@ -312,7 +312,15 @@ class CodexAdapter(HarnessAdapter):
             "-s", "read-only",
             "--ephemeral",
             "--skip-git-repo-check",
-            "-c", f'model_reasoning_effort="{codex_effort}"',
+            # `-s read-only` alone is not enough: MCP servers, plugins, and account connectors (mail,
+            # drive, browser) act outside the sandbox, and an execpolicy `allow` rule runs its command
+            # unsandboxed. Ignoring the user config also stops hooks from running once per review.
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--disable", "plugins",
+            "--disable", "apps",
+            "-c", 'approval_policy="never"',
+            "--effort", codex_effort,
             "-C", cwd or os.getcwd(),
             "-m", advisor.model,
         ]

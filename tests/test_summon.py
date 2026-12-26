@@ -222,6 +222,11 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
             self.assertEqual(res.raw_output, "VERDICT: RETHINK. The lock leaks.\nFINDINGS: none")
             seen = json.loads(argv_log.read_text())
             self.assertEqual(seen["argv"][seen["argv"].index("-s") + 1], "read-only")
+            # DESIGN.md Invariant 2 and Section 5, item 2: MCP servers, plugins, connectors, and allow rules bypass the sandbox.
+            self.assertIn("--ignore-user-config", seen["argv"])
+            self.assertIn("--ignore-rules", seen["argv"])
+            disabled = {seen["argv"][i + 1] for i, arg in enumerate(seen["argv"]) if arg == "--disable"}
+            self.assertEqual(disabled, {"plugins", "apps"})
             self.assertEqual(seen["stdin"], "SYS\n\nBUNDLE")
 
     def test_timeout_kills_entire_process_group_leaving_no_orphan(self) -> None:
