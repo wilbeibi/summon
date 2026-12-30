@@ -3,22 +3,14 @@
 # defaults entirely; it is not merged with them.
 #
 # skip_callers excludes an advisor whenever the caller runs that CLI;
-# skip_models excludes it only when the caller reports a matching model.
+# skip_models excludes it only when the caller reports a matching model via --model-hint.
 # Fable uses skip_models alone so a Claude Code caller on Opus still reaches it.
-#
-# [stop_hook] sets which finished turns `summon hook stop` flags as possible
-# missed consultations. The hook only records; it never blocks or calls an advisor.
 
 version = 1
 
 [defaults]
 advisors = ["fable", "codex-astra", "carbon"]
 timeout_seconds = 90
-
-[stop_hook]
-min_edited_files = 2
-flag_unverified_edits = true
-flag_tail_failures = true
 
 [advisors.fable]
 runner = "claude"

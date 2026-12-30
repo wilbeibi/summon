@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import tomllib
@@ -17,11 +17,6 @@ version = 1
 [defaults]
 advisors = ["fable", "codex-astra", "carbon"]
 timeout_seconds = 90
-
-[stop_hook]
-min_edited_files = 2
-flag_unverified_edits = true
-flag_tail_failures = true
 
 [advisors.fable]
 runner = "claude"
@@ -123,21 +118,11 @@ class RouteSpec:
 
 
 @dataclass(frozen=True)
-class StopHookConfig:
-    """Thresholds that flag a finished turn as a possible missed consultation."""
-
-    min_edited_files: int = 2
-    flag_unverified_edits: bool = True
-    flag_tail_failures: bool = True
-
-
-@dataclass(frozen=True)
 class Config:
     advisors: dict[str, AdvisorSpec]
     routes: tuple[RouteSpec, ...]
     default_advisors: tuple[str, ...]
     default_timeout_seconds: int = 90
-    stop_hook: StopHookConfig = field(default_factory=StopHookConfig)
     source_path: Path | None = None
 
 
@@ -169,19 +154,16 @@ def _str_tuple(val: Any, field_name: str) -> tuple[str, ...]:
     return tuple(x.strip() for x in val if x.strip())
 
 
-def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
-    try:
-        data = tomllib.loads(raw_toml)
-    except tomllib.TOMLDecodeError as exc:
-        loc = f" in {source_path}" if source_path else ""
-        raise ConfigError(f"invalid TOML syntax{loc}: {exc}. Fix syntax or inspect config.example.toml.") from exc
+def _require_advisor_refs(adv_ids: tuple[str, ...], advisors: dict[str, AdvisorSpec], field_name: str) -> None:
+    if not adv_ids:
+        raise ConfigError(f"{field_name} must list at least one advisor ID.")
+    for adv_id in adv_ids:
+        if adv_id not in advisors:
+            known = ", ".join(sorted(advisors))
+            raise ConfigError(f"{field_name} references unknown advisor {adv_id!r}. Known: {known}.")
 
-    defaults_tbl = data.get("defaults") or {}
-    default_timeout = int(defaults_tbl.get("timeout_seconds", 90))
-    if default_timeout <= 0:
-        raise ConfigError("defaults.timeout_seconds must be positive.")
 
-    raw_advisors = data.get("advisors")
+def _parse_advisors(raw_advisors: Any, default_timeout: int) -> dict[str, AdvisorSpec]:
     if not isinstance(raw_advisors, dict) or not raw_advisors:
         raise ConfigError("[advisors] must define at least one advisor profile.")
 
@@ -191,15 +173,17 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
             raise ConfigError(f"[advisors.{adv_id}] must be a table.")
         runner = str(spec.get("runner", "")).strip().lower()
         if runner not in VALID_RUNNERS:
-            allowed = ", ".join(sorted(VALID_RUNNERS))
-            raise ConfigError(f"advisors.{adv_id}.runner={runner!r} is invalid. Expected one of: {allowed}.")
+            raise ConfigError(
+                f"advisors.{adv_id}.runner={runner!r} is invalid. Expected one of: {', '.join(sorted(VALID_RUNNERS))}."
+            )
         model = str(spec.get("model", "")).strip()
         if not model:
             raise ConfigError(f"advisors.{adv_id}.model must be a non-empty string.")
         effort = str(spec.get("effort", "high")).strip().lower()
         if effort not in VALID_EFFORTS:
-            allowed = ", ".join(sorted(VALID_EFFORTS))
-            raise ConfigError(f"advisors.{adv_id}.effort={effort!r} is invalid. Expected one of: {allowed}.")
+            raise ConfigError(
+                f"advisors.{adv_id}.effort={effort!r} is invalid. Expected one of: {', '.join(sorted(VALID_EFFORTS))}."
+            )
         timeout_s = int(spec.get("timeout_seconds", default_timeout))
         if timeout_s <= 0:
             raise ConfigError(f"advisors.{adv_id}.timeout_seconds must be positive.")
@@ -212,25 +196,13 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
             skip_models=_str_tuple(spec.get("skip_models"), f"advisors.{adv_id}.skip_models"),
             timeout_seconds=timeout_s,
         )
+    return advisors
 
-    default_advisors = _str_tuple(defaults_tbl.get("advisors"), "defaults.advisors")
-    if not default_advisors:
-        raise ConfigError("defaults.advisors must list at least one advisor ID.")
-    for adv_id in default_advisors:
-        if adv_id not in advisors:
-            known = ", ".join(sorted(advisors))
-            raise ConfigError(f"defaults.advisors references unknown advisor {adv_id!r}. Known: {known}.")
 
-    raw_stop = data.get("stop_hook") or {}
-    stop_hook = StopHookConfig(
-        min_edited_files=max(1, int(raw_stop.get("min_edited_files", 2))),
-        flag_unverified_edits=bool(raw_stop.get("flag_unverified_edits", True)),
-        flag_tail_failures=bool(raw_stop.get("flag_tail_failures", True)),
-    )
-
+def _parse_routes(raw_routes: Any, advisors: dict[str, AdvisorSpec]) -> tuple[RouteSpec, ...]:
     routes: list[RouteSpec] = []
     seen_names: set[str] = set()
-    for idx, r in enumerate(data.get("routes") or []):
+    for idx, r in enumerate(raw_routes or []):
         if not isinstance(r, dict):
             raise ConfigError(f"routes[{idx}] must be a table.")
         name = str(r.get("name", "")).strip().lower()
@@ -245,30 +217,42 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
                 raise ConfigError(f"route alias {alias!r} collides with an existing route name or alias.")
             seen_names.add(alias)
         route_advisors = _str_tuple(r.get("advisors"), f"routes[{name}].advisors")
-        if not route_advisors:
-            raise ConfigError(f"routes[{name}].advisors must list at least one advisor ID.")
-        for adv_id in route_advisors:
-            if adv_id not in advisors:
-                known = ", ".join(sorted(advisors))
-                raise ConfigError(f"routes[{name}].advisors references unknown advisor {adv_id!r}. Known: {known}.")
-        fanout = max(1, int(r.get("fanout", 1)))
+        _require_advisor_refs(route_advisors, advisors, f"routes[{name}].advisors")
         routes.append(
             RouteSpec(
                 name=name,
                 advisors=route_advisors,
-                fanout=fanout,
+                fanout=max(1, int(r.get("fanout", 1))),
                 aliases=aliases,
                 description=str(r.get("description", "")).strip(),
                 focus=str(r.get("focus", "")).strip(),
             )
         )
+    return tuple(routes)
+
+
+def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
+    try:
+        data = tomllib.loads(raw_toml)
+    except tomllib.TOMLDecodeError as exc:
+        loc = f" in {source_path}" if source_path else ""
+        raise ConfigError(f"invalid TOML syntax{loc}: {exc}. Fix syntax or inspect config.example.toml.") from exc
+
+    defaults_tbl = data.get("defaults") or {}
+    default_timeout = int(defaults_tbl.get("timeout_seconds", 90))
+    if default_timeout <= 0:
+        raise ConfigError("defaults.timeout_seconds must be positive.")
+
+    advisors = _parse_advisors(data.get("advisors"), default_timeout)
+    default_advisors = _str_tuple(defaults_tbl.get("advisors"), "defaults.advisors")
+    _require_advisor_refs(default_advisors, advisors, "defaults.advisors")
+    routes = _parse_routes(data.get("routes"), advisors)
 
     return Config(
         advisors=advisors,
-        routes=tuple(routes),
+        routes=routes,
         default_advisors=default_advisors,
         default_timeout_seconds=default_timeout,
-        stop_hook=stop_hook,
         source_path=source_path,
     )
 

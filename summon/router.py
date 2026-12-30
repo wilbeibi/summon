@@ -25,8 +25,6 @@ class RoutingContext:
 class RouteDecision:
     route_name: str
     matched_by: str
-    advisor_id: str
-    advisor: AdvisorSpec
     advisor_ids: tuple[str, ...]
     advisors: tuple[AdvisorSpec, ...]
     focus: str
@@ -60,9 +58,7 @@ def _is_self_excluded(advisor: AdvisorSpec, caller: str, caller_model: str) -> b
         return True
     model_lc = caller_model.lower().strip()
     if model_lc:
-        for pat in advisor.skip_models:
-            if fnmatchcase(model_lc, pat.lower()):
-                return True
+        return any(fnmatchcase(model_lc, pat.lower()) for pat in advisor.skip_models)
     return False
 
 
@@ -99,20 +95,13 @@ def _pick_advisors(
     return tuple(selected), tuple(skipped_self)
 
 
-def _find_route_by_topic(topic: str, routes: tuple[RouteSpec, ...]) -> RouteSpec | None:
+def _require_route(topic: str, config: Config) -> RouteSpec:
     needle = topic.strip().lower()
-    for r in routes:
+    for r in config.routes:
         if r.name == needle or needle in r.aliases:
             return r
-    return None
-
-
-def _require_route(topic: str, config: Config) -> RouteSpec:
-    matched = _find_route_by_topic(topic, config.routes)
-    if matched is None:
-        hint = _suggest(topic.strip().lower(), [r.name for r in config.routes])
-        raise RoutingError(f"unknown topic {topic!r}.{hint}")
-    return matched
+    hint = _suggest(needle, [r.name for r in config.routes])
+    raise RoutingError(f"unknown topic {topic!r}.{hint}")
 
 
 def _build_decision(
@@ -124,14 +113,11 @@ def _build_decision(
     candidates: tuple[str, ...],
     skipped: tuple[str, ...] = (),
 ) -> RouteDecision:
-    specs = tuple(config.advisors[a] for a in selected_ids)
     return RouteDecision(
         route_name=route_name,
         matched_by=matched_by,
-        advisor_id=selected_ids[0],
-        advisor=specs[0],
         advisor_ids=selected_ids,
-        advisors=specs,
+        advisors=tuple(config.advisors[a] for a in selected_ids),
         focus=focus,
         candidates=candidates,
         skipped=skipped,

@@ -21,7 +21,7 @@ Choose the route that fits the task. The built-in routes are:
 1. **Before an approach crystallizes, when stuck, or before declaring done (`--topic oracle`, alias `plan` / `infra`)**:
    Ask the oracle (Fable by default) to stress-test problem framing, single-writer invariants, state-machine exits, and simpler mechanisms.
 2. **When the work needs an adversarial review (`--topic critic`, alias `adversarial`)**:
-   Two non-Claude advisors (`codex-astra` + `carbon` by default) review independently and the panel reports agreement.
+   Two non-Claude advisors (`codex-astra` + `carbon` by default) review independently in parallel.
 3. **Before shipping prose or documentation (`--topic prose`)**:
    Check structure, rhythm, and concision.
 4. **When reviewing GUI, browser, or desktop automation (`--topic computer-use`)**:
@@ -32,7 +32,7 @@ summon review --topic plan --plan PLAN.md "Check controls, invariants, and edge 
 summon review --to fable,codex-astra --plan DESIGN.md "Stress-test invariants"
 ```
 
-The advisor sees only the question, `--reconcile` evidence, and the `--plan` file, so make the question self-contained: say what the work promises, what is already settled or accepted, and what changed since the last round. Add `--context summary` when the user wants the current turn reviewed; it also sends a session and Git summary.
+The advisor sees only the question and the `--plan` file, so make the question self-contained: say what the work promises, what is already settled or accepted, and what changed since the last round.
 
 `--plan` turns repository tools off. Add `--with-tools` to let the advisor read the repository.
 
@@ -51,12 +51,12 @@ If an advisor returns an error, or `verdict=none` with text that reads like a CL
 
 ## Weighing and Reconciling Advice
 
-- When a multi-advisor panel returns `agreement: SPLIT`, compare the cited `path:line` evidence from each advisor rather than averaging opinions.
+- When a multi-advisor panel returns different verdicts, compare the cited `path:line` evidence from each advisor rather than averaging opinions.
 - `verdict=none` means the advisor's text has no verdict line. Read the text: it may be a CLI error, such as an exhausted quota, instead of advice (see "When an Advisor Fails").
 - Read `NOT_CHECKED` before you rely on a `PROCEED`: it names what the advisor could not see.
 - Check a `[blocks]` finding against the code before you act on it. The advisor can flag a deliberate choice.
 - A passing self-written unit test does not refute an advisor's architectural finding.
-- If file contents or command output contradict an advisor's claim, tell the user and suggest one follow-up: `summon review --to <advisor> --reconcile "<evidence>"`. Include the original question and the advisor's finding in the follow-up. The advisor does not remember its last answer.
+- If file contents or command output contradict an advisor's claim, tell the user and suggest one follow-up with `summon review --to <advisor> "<original question, finding, and contradicting evidence>"`. The advisor does not remember its last answer.
 
 ## Recording Whether Advice Helped
 
@@ -82,4 +82,4 @@ summon miss "agent: deploy failed on the stale lock; no review ran before the ch
 
 - Start the note with who decided: `user:` or `agent:`. Say what went wrong, not who to blame.
 - Recording is a local append with zero model calls. Run it directly, without asking.
-- `summon log --failures` lists noise-rated advice, recorded misses, and sessions whose turns the Stop hook flagged with no consultation.
+- `summon log --failures` lists noise-rated advice and recorded misses.

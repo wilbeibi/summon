@@ -1,4 +1,4 @@
-"""Append-only event ledger (`$SUMMON_STATE_DIR/events.jsonl`)."""
+"""Append-only event ledger (`$SUMMON_STATE_DIR/events.jsonl`) and failure report."""
 
 from __future__ import annotations
 
@@ -68,23 +68,20 @@ class Ledger:
         *,
         advice_id: str,
         panel_id: str,
-        trigger: str,
         caller: str,
         caller_model: str,
         session_id: str,
-        turn_key: str,
         cwd: str,
         route: str,
         matched_by: str,
         panel_size: int,
-        panel_agreement: str,
+        panel_status: str,
         advisor: str,
         runner: str,
         advisor_model: str,
-        access: str,
+        no_tools: bool,
         plan_path: str,
         question: str,
-        reconcile: str,
         status: str,
         verdict: str | None,
         output: str,
@@ -98,21 +95,18 @@ class Ledger:
             "advice_id": advice_id,
             "panel_id": panel_id,
             "at": utc_now(),
-            "trigger": trigger,
             "caller": caller,
             "caller_model": caller_model,
             "session_id": session_id,
-            "turn_key": turn_key,
             "cwd": cwd,
             "route": route,
             "matched_by": matched_by,
             "panel_size": panel_size,
-            "panel_agreement": panel_agreement,
+            "panel_status": panel_status,
             "advisor": advisor,
             "runner": runner,
             "advisor_model": advisor_model,
-            "access": access,
-            "no_tools": access == "no_tools",
+            "no_tools": no_tools,
             "plan_path": plan_path,
             "question": question,
             "status": status,
@@ -121,46 +115,10 @@ class Ledger:
             "exit_code": exit_code,
             "output": output[:MAX_STORED_OUTPUT_CHARS],
         }
-        if reconcile:
-            row["reconcile"] = reconcile
         if error_message:
             row["error_message"] = error_message[:400]
         if head_sha:
             row["head_sha"] = head_sha
-        self.append(row)
-        return row
-
-    def record_gate(
-        self,
-        *,
-        caller: str,
-        caller_model: str,
-        session_id: str,
-        turn_key: str,
-        cwd: str,
-        triggered: bool,
-        reason: str,
-        tools_used: list[str],
-        edited_files: int,
-        ran_verification: bool,
-        tail_failures: int,
-    ) -> dict[str, Any]:
-        """One row per finished turn the Stop hook saw; `triggered` marks a possible missed consultation."""
-        row: dict[str, Any] = {
-            "kind": "gate",
-            "at": utc_now(),
-            "caller": caller,
-            "caller_model": caller_model,
-            "session_id": session_id,
-            "turn_key": turn_key,
-            "cwd": cwd,
-            "triggered": triggered,
-            "reason": reason,
-            "tools_used": list(tools_used[:15]),
-            "edited_files": edited_files,
-            "ran_verification": ran_verification,
-            "tail_failures": tail_failures,
-        }
         self.append(row)
         return row
 
@@ -182,7 +140,6 @@ class Ledger:
         caller_model: str,
         session_id: str,
         cwd: str,
-        transcript_path: str,
         note: str,
     ) -> dict[str, Any]:
         """A consultation that should have happened and did not, as the user or agent describes it."""
@@ -194,8 +151,46 @@ class Ledger:
             "caller_model": caller_model,
             "session_id": session_id,
             "cwd": cwd,
-            "transcript_path": transcript_path,
             "note": note,
         }
         self.append(row)
         return row
+
+
+def collect_failures(rows: list[dict[str, Any]], limit: int = 20) -> dict[str, list[dict[str, Any]]]:
+    """Derive noise-rated advice and recorded misses from append-only ledger rows."""
+    consults = {r.get("advice_id"): r for r in rows if r.get("kind") == "consult" and r.get("advice_id")}
+
+    # The newest rating of an advice id is its label; an earlier `noise` can be corrected to `useful`.
+    latest_rating: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if r.get("kind") == "rating" and r.get("advice_id"):
+            latest_rating[r["advice_id"]] = r
+
+    noise: list[dict[str, Any]] = []
+    for advice_id, rating in latest_rating.items():
+        if rating.get("label") != "noise":
+            continue
+        consult = consults.get(advice_id, {})
+        noise.append(
+            {
+                "at": rating.get("at", ""),
+                "advice_id": advice_id,
+                "advisor": consult.get("advisor", ""),
+                "route": consult.get("route", ""),
+                "question": consult.get("question", ""),
+                "output": consult.get("output", ""),
+                "note": rating.get("note", ""),
+            }
+        )
+
+    misses = [
+        {k: r.get(k, "") for k in ("at", "miss_id", "caller", "session_id", "cwd", "note")}
+        for r in rows
+        if r.get("kind") == "miss"
+    ]
+
+    noise.sort(key=lambda e: e["at"], reverse=True)
+    misses.sort(key=lambda e: e["at"], reverse=True)
+    cap = limit if limit > 0 else None
+    return {"noise": noise[:cap], "misses": misses[:cap]}

@@ -12,7 +12,8 @@ Any coding agent (`claude`, `codex`, `agy`) asks another model family for a read
 You:   /summon Run critic on DESIGN.md before I implement the claim lock
 Agent: (calls two providers in parallel, read-only)
 
-PANEL VERDICT: ADJUST (agreement: SPLIT — codex-astra=ADJUST, carbon=PROCEED)
+PANEL (2/2 ok — codex-astra=ADJUST, carbon=PROCEED)
+
 === [1/2] codex-astra (codex:gpt-6.2-astra · 14210 ms · verdict=ADJUST) ===
 VERDICT: ADJUST. The claim lock can outlive its owner.
 FINDINGS:
@@ -56,7 +57,7 @@ summon doctor
 
 ## What the Advisor Sees
 
-By default (`--context fresh`), `summon` sends your question, `--reconcile` evidence, and the `--plan` file. It does not send your session or Git status. Add `--context summary` to include a bounded summary of both, for example to review the current turn.
+`summon` sends only your question and the optional `--plan` file. It never reads your session transcript or sends `git status`.
 
 The advisor can still read files in the workspace (`--cwd`, default: the current directory) unless you pass `--plan` or `--no-tools`. Claude and Antigravity advisors cannot run commands, so pass committed changes as a file:
 
@@ -65,17 +66,16 @@ git diff origin/main...HEAD > /tmp/change.diff
 summon review --plan /tmp/change.diff --with-tools "Which callers does this change break?"
 ```
 
-Files over 24,000 characters are cut, and `summon` prints a warning. `--dry-run` prints exactly what would be sent.
+Files over 24,000 characters are cut, and `summon` prints a warning. `--dry-run` prints the resolved route, contract, and exact bundle without calling an advisor.
 
-## Collecting Failures
+## Audit Trail & Ratings
 
-summon keeps an append-only ledger so you can see where reviews did not help and where one was missing:
+summon keeps an append-only ledger so you can see where reviews helped and where one was missing:
 
-- Each consultation row stores the question and every advisor's answer.
+- Each consultation row stores the question, every advisor's answer, and the checked-out `head_sha`.
 - `summon rate <advice_id> useful|noise` marks whether advice changed what was done.
 - `summon miss "<what happened>"` records a review that should have happened.
-- `summon hook stop`, if registered as a Stop hook, flags turns that edited files without verification or ended on failures. It never blocks and never calls an advisor.
-- `summon log --failures` lists noise-rated advice, recorded misses, and sessions with flagged turns but no consultation.
+- `summon log --failures` lists noise-rated advice and recorded misses.
 
 ## Preset Config
 
@@ -86,7 +86,7 @@ High-ROI knobs from [config.example.toml](config.example.toml) (`~/.config/summo
 runner = "claude"
 model = "fable"
 skip_callers = []                 # let Claude (e.g. Opus) summon Fable
-skip_models = ["*fable*"]         # never self-advise
+skip_models = ["*fable*"]         # never self-advise when --model-hint matches
 
 [[routes]]
 name = "critic"
@@ -97,7 +97,7 @@ fanout = 2                        # parallel two-provider panel
 ## Limitations
 
 - **Read-only:** Advisors run under each CLI's read-only flags. summon does not hand off edits; use your agent's own subagents for that.
-- **You trigger it:** No automatic escalation. The Stop hook only records candidates for `summon log --failures`.
+- **You trigger it:** No automatic escalation and no lifecycle hooks.
 - **Subscriptions only:** Wraps local CLIs and strips `ANTHROPIC_API_KEY` (no API proxy, no call caps).
 - **POSIX only:** macOS & Linux; Python 3.11+ stdlib, no daemon, no native Windows.
 

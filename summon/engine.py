@@ -1,8 +1,9 @@
-"""Consultation execution engine: process isolation, panel synthesis, and logging."""
+"""Consultation execution engine: process-group isolation, signal cleanup, parallel panel, and logging."""
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -11,17 +12,12 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
+from typing import Iterator
 
 from .adapters import get_adapter
-from .bundle import (
-    CallerIdentity,
-    TurnFacts,
-    assemble_bundle,
-    assemble_plan_bundle,
-    build_advisor_contract,
-    collect_git_summary,
-)
+from .bundle import CallerIdentity, assemble_bundle, build_advisor_contract
 from .config import AdvisorSpec, ConfigError
 from .ledger import Ledger, new_id
 from .router import RouteDecision
@@ -30,7 +26,9 @@ _VERDICT_RE = re.compile(
     r"^\s*(?:\*\*)?VERDICT(?:\*\*)?\s*[:：]\s*(PROCEED|ADJUST|RETHINK)\b",
     re.IGNORECASE | re.MULTILINE,
 )
-_VERDICT_RANK = {"PROCEED": 1, "ADJUST": 2, "RETHINK": 3}
+
+_ACTIVE_PROCS_LOCK = threading.Lock()
+_ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
 
 
 @dataclass(frozen=True)
@@ -48,8 +46,7 @@ class AdvisorResult:
 @dataclass(frozen=True)
 class PanelResult:
     panel_id: str
-    verdict: str | None
-    agreement: str  # "SINGLE" | "UNANIMOUS" | "SPLIT" | "PARTIAL" | "ERROR"
+    status: str  # "ok" | "partial" | "error"
     formatted_output: str
     results: tuple[AdvisorResult, ...]
     duration_ms: int
@@ -58,15 +55,11 @@ class PanelResult:
 @dataclass(frozen=True)
 class ConsultRequest:
     identity: CallerIdentity
-    facts: TurnFacts
     decision: RouteDecision
     question: str = ""
-    reconcile: str = ""
     plan_path: str = ""
-    access: str = "readonly"
-    context: str = "fresh"
+    no_tools: bool = False
     timeout_override: int = 0
-    trigger: str = "ask:direct"
 
 
 def parse_verdict(text: str) -> str | None:
@@ -80,24 +73,61 @@ def outcome_label(status: str, verdict: str | None) -> str:
     return (verdict or "none") if status == "ok" else status
 
 
-def _kill_process_group(proc: subprocess.Popen[str]) -> None:
-    try:
-        pgid = os.getpgid(proc.pid)
-    except OSError:
+def _kill_process_groups(procs: list[subprocess.Popen[str]], grace_s: float = 1.5) -> None:
+    targets: list[tuple[subprocess.Popen[str], int]] = []
+    for proc in procs:
+        try:
+            pgid = os.getpgid(proc.pid)
+        except OSError:
+            continue
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+            targets.append((proc, pgid))
+        except OSError:
+            continue
+    if not targets:
         return
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except OSError:
-        return
-    deadline = time.monotonic() + 1.5
+    deadline = time.monotonic() + grace_s
     while time.monotonic() < deadline:
-        if proc.poll() is not None:
+        if all(proc.poll() is not None for proc, _ in targets):
             return
         time.sleep(0.05)
+    for proc, pgid in targets:
+        if proc.poll() is None:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def _kill_process_group(proc: subprocess.Popen[str]) -> None:
+    _kill_process_groups([proc])
+
+
+@contextmanager
+def _termination_cleanup() -> Iterator[None]:
+    """Terminate all active advisor process groups when summon receives SIGTERM or SIGHUP."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    handled = [sig for sig in (signal.SIGTERM, signal.SIGHUP) if hasattr(signal, sig.name)]
+    previous: dict[signal.Signals, object] = {}
+
+    def _on_signal(signum: int, _frame: object) -> None:
+        with _ACTIVE_PROCS_LOCK:
+            procs = list(_ACTIVE_PROCS)
+        _kill_process_groups(procs, grace_s=1.0)
+        raise SystemExit(128 + signum)
+
+    for sig in handled:
+        previous[sig] = signal.getsignal(sig)
+        signal.signal(sig, _on_signal)
     try:
-        os.killpg(pgid, signal.SIGKILL)
-    except OSError:
-        pass
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)  # type: ignore[arg-type]
 
 
 def run_bounded_process(
@@ -118,6 +148,8 @@ def run_bounded_process(
         env=env,
         start_new_session=True,
     )
+    with _ACTIVE_PROCS_LOCK:
+        _ACTIVE_PROCS.add(proc)
     try:
         stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout_s)
         return stdout or "", stderr or "", int(proc.returncode or 0), False
@@ -131,6 +163,9 @@ def run_bounded_process(
     except BaseException:
         _kill_process_group(proc)
         raise
+    finally:
+        with _ACTIVE_PROCS_LOCK:
+            _ACTIVE_PROCS.discard(proc)
 
 
 def run_advisor(
@@ -140,7 +175,7 @@ def run_advisor(
     cwd: str,
     timeout_s: int,
     *,
-    access: str = "readonly",
+    no_tools: bool = False,
     advice_id: str | None = None,
 ) -> AdvisorResult:
     aid = advice_id or new_id("adv")
@@ -152,7 +187,7 @@ def run_advisor(
     if adapter.uses_output_file:
         fd, tmp_out = tempfile.mkstemp(prefix=f"{aid}_{adapter.name}_", suffix=".txt")
         os.close(fd)
-    if adapter.use_scratch_cwd_on_no_tools and access == "no_tools":
+    if adapter.use_scratch_cwd_on_no_tools and no_tools:
         scratch_cwd = tempfile.mkdtemp(prefix=f"{aid}_{adapter.name}_empty_")
 
     exec_cwd = scratch_cwd or cwd
@@ -163,7 +198,7 @@ def run_advisor(
             bundle,
             exec_cwd,
             timeout_s,
-            access=access,
+            no_tools=no_tools,
             output_file=tmp_out,
         )
         stdout, stderr, code, timed_out = run_bounded_process(
@@ -202,12 +237,11 @@ def run_advisor(
                 exit_code=code if code != 0 else 1,
             )
 
-        verdict = parse_verdict(output_text)
         return AdvisorResult(
             advice_id=aid,
             advisor_id=advisor.advisor_id,
             status="ok",
-            verdict=verdict,
+            verdict=parse_verdict(output_text),
             raw_output=output_text,
             error_message="",
             duration_ms=elapsed_ms,
@@ -235,7 +269,7 @@ def run_advisor(
             shutil.rmtree(scratch_cwd, ignore_errors=True)
 
 
-def synthesize_panel_output(
+def format_panel_output(
     pairs: list[tuple[AdvisorSpec, AdvisorResult]],
     elapsed_ms: int,
     panel_id: str = "",
@@ -245,40 +279,28 @@ def synthesize_panel_output(
         _, single = pairs[0]
         return PanelResult(
             panel_id=pid,
-            verdict=single.verdict,
-            agreement="SINGLE" if single.status == "ok" else "ERROR",
+            status="ok" if single.status == "ok" else "error",
             formatted_output=single.raw_output if single.status == "ok" else (single.error_message or single.status),
             results=(single,),
             duration_ms=elapsed_ms,
         )
 
-    verdicts = [r.verdict for _, r in pairs if r.status == "ok" and r.verdict]
+    ok_count = sum(1 for _, r in pairs if r.status == "ok")
+    total = len(pairs)
     breakdown = ", ".join(f"{spec.advisor_id}={outcome_label(r.status, r.verdict)}" for spec, r in pairs)
-    if all(r.status != "ok" for _, r in pairs):
+
+    if ok_count == 0:
         errs = "; ".join(f"{spec.advisor_id}: {r.error_message or r.status}" for spec, r in pairs)
         return PanelResult(
             panel_id=pid,
-            verdict=None,
-            agreement="ERROR",
-            formatted_output=f"PANEL VERDICT: ERROR ({breakdown})\n{errs}",
+            status="error",
+            formatted_output=f"PANEL ERROR ({breakdown})\n{errs}",
             results=tuple(r for _, r in pairs),
             duration_ms=elapsed_ms,
         )
 
-    worst_verdict = max(verdicts, key=_VERDICT_RANK.__getitem__, default=None)
-    if len(verdicts) < len(pairs):
-        agreement = "PARTIAL"
-    elif len(set(verdicts)) == 1:
-        agreement = "UNANIMOUS"
-    else:
-        agreement = "SPLIT"
-
-    lines = [f"PANEL VERDICT: {worst_verdict or 'none'} (agreement: {agreement} — {breakdown})"]
-    if agreement == "SPLIT":
-        lines.append("NOTE: Advisors disagreed. Weigh concrete path:line evidence below before acting.")
-    lines.append("")
-
-    total = len(pairs)
+    panel_status = "ok" if ok_count == total else "partial"
+    lines = [f"PANEL ({ok_count}/{total} ok — {breakdown})", ""]
     for idx, (spec, r) in enumerate(pairs, start=1):
         tag = f"{'verdict' if r.status == 'ok' else 'status'}={outcome_label(r.status, r.verdict)}"
         lines.append(f"=== [{idx}/{total}] {spec.advisor_id} ({spec.runner}:{spec.model} · {r.duration_ms} ms · {tag}) ===")
@@ -288,8 +310,7 @@ def synthesize_panel_output(
 
     return PanelResult(
         panel_id=pid,
-        verdict=worst_verdict,
-        agreement=agreement,
+        status=panel_status,
         formatted_output="\n".join(lines),
         results=tuple(r for _, r in pairs),
         duration_ms=elapsed_ms,
@@ -302,7 +323,7 @@ def run_panel(
     bundle: str,
     cwd: str,
     *,
-    access: str = "readonly",
+    no_tools: bool = False,
     timeout_override: int = 0,
     panel_id: str | None = None,
 ) -> PanelResult:
@@ -311,55 +332,35 @@ def run_panel(
 
     def _call_one(spec: AdvisorSpec) -> tuple[AdvisorSpec, AdvisorResult]:
         t_sec = timeout_override if timeout_override > 0 else spec.timeout_seconds
-        res = run_advisor(
-            spec,
-            contract,
-            bundle,
-            cwd,
-            t_sec,
-            access=access,
-        )
+        res = run_advisor(spec, contract, bundle, cwd, t_sec, no_tools=no_tools)
         return spec, res
 
-    if len(advisors) == 1:
-        pairs = [_call_one(advisors[0])]
-    else:
-        with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
-            pairs = list(pool.map(_call_one, advisors))
+    with _termination_cleanup():
+        if len(advisors) == 1:
+            pairs = [_call_one(advisors[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
+                pairs = list(pool.map(_call_one, advisors))
 
-    return synthesize_panel_output(pairs, int((time.monotonic() - t0) * 1000), panel_id=pid)
+    return format_panel_output(pairs, int((time.monotonic() - t0) * 1000), panel_id=pid)
 
 
 def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
     plan_file = Path(req.plan_path).expanduser() if req.plan_path else None
     if plan_file and not plan_file.is_file():
         raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
-    if plan_file or req.context == "fresh":
-        bundle = assemble_plan_bundle(
-            req.identity,
-            req.facts,
-            plan_file,
-            question=req.question,
-            reconcile_evidence=req.reconcile,
-        )
-    else:
-        git_summary = collect_git_summary(req.identity.cwd, req.facts.turn_edited_files)
-        bundle = assemble_bundle(
-            req.identity,
-            req.facts,
-            git_summary,
-            question=req.question,
-            reconcile_evidence=req.reconcile,
-        )
-    contract = build_advisor_contract(req.decision.focus, no_tools=(req.access == "no_tools"))
+    bundle = assemble_bundle(req.identity, question=req.question, plan_path=plan_file)
+    contract = build_advisor_contract(req.decision.focus, no_tools=req.no_tools)
     return bundle, contract
 
 
 def _git_head(cwd: str) -> str:
     """Commit checked out in cwd, or "" outside a repository."""
     try:
-        proc = subprocess.run(["git", "-C", cwd or ".", "rev-parse", "--verify", "-q", "HEAD"],
-                              capture_output=True, text=True, timeout=3)
+        proc = subprocess.run(
+            ["git", "-C", cwd or ".", "rev-parse", "--verify", "-q", "HEAD"],
+            capture_output=True, text=True, timeout=3,
+        )
     except (OSError, subprocess.SubprocessError):
         return ""
     return proc.stdout.strip()
@@ -373,30 +374,27 @@ def execute_consultation(ledger: Ledger, req: ConsultRequest) -> PanelResult:
         contract,
         bundle,
         req.identity.cwd,
-        access=req.access,
+        no_tools=req.no_tools,
         timeout_override=req.timeout_override,
     )
     for spec, res in zip(req.decision.advisors, panel.results):
         ledger.record_consult(
             advice_id=res.advice_id,
             panel_id=panel.panel_id,
-            trigger=req.trigger,
             caller=req.identity.caller,
-            caller_model=req.facts.caller_model or req.identity.caller_model,
+            caller_model=req.identity.caller_model,
             session_id=req.identity.session_id,
-            turn_key=req.identity.turn_key,
             cwd=req.identity.cwd,
             route=req.decision.route_name,
             matched_by=req.decision.matched_by,
             panel_size=len(req.decision.advisors),
-            panel_agreement=panel.agreement,
+            panel_status=panel.status,
             advisor=spec.advisor_id,
             runner=spec.runner,
             advisor_model=spec.model,
-            access=req.access,
+            no_tools=req.no_tools,
             plan_path=req.plan_path,
             question=req.question,
-            reconcile=req.reconcile,
             status=res.status,
             verdict=res.verdict,
             output=res.raw_output,
