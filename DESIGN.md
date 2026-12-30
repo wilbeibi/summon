@@ -17,6 +17,7 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
 - **Right layer (`right layer`)**:
   - *Execution*: Delegate advisor turns to installed subscription CLIs (`codex exec`, `claude -p`, `agy -p`) under their native read-only flags instead of re-implementing multi-provider tool loops over API keys.
   - *Context*: Send only the question and optional `--plan` file. The advisor reads the repository itself with fresh eyes instead of inheriting the executor's session transcript or working-tree noise.
+  - *Whole input or none*: A prompt over an advisor's size limit is refused before any call. Cutting it, or telling the advisor to read the rest, is not reliable: `claude` was denied a file outside its workspace, and `codex` skipped the rest and still answered `PROCEED` (one probe each, 2026-12-30).
   - *One-way boundary*: `summon` wraps downstream advisor CLIs; it does not crawl host-agent PID trees, scrape `catchup` output, parse transcript JSONL, or sit on host Stop hooks.
   - *Delegated edits*: Handing work to another agent belongs to the agent's own subagents or an orchestrator. `summon` only reviews.
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
@@ -68,14 +69,16 @@ A review is meant to run only when a person asks: the user types `/summon` or `$
    - `-p` takes the prompt as its immediate argument (`-p "<prompt>"` must come after flags or as `-p=...`).
    - `--mode plan` triggers interactive `implementation_plan.md` approval and stalls headless consultation.
    - Working read-only invocation: `agy --disable-slash-commands --sandbox --settings '{"permissions":{"deny":["command(*)","write_file(/)"]}}' --model <model> --effort <effort> --print-timeout <N>s -p "<prompt>"`. Rules are `<category>(<path prefix>)` matched against the resolved path; bare tool names match nothing (verified on agy 1.5.23).
+   - `agy` drops everything past about 191,000 bytes of one message and still exits `0`; 119,885 bytes arrived whole. Plain `-p` does not read stdin, and `--input-format stream-json`, which does, cuts at the same size (verified on agy 1.6.6). Linux also rejects any single argument of 128 KiB or more. Hence the lower `agy` limit.
    - `agy usage --output-format json` reports quota without spending tokens and exits `1` with "Please sign in" when signed out, so `summon doctor` uses it as the sign-in check (verified on agy 1.6.4).
 2. **`codex exec` and isolation**:
    - `-s read-only` limits local files and shell commands only. With the user's config loaded, the advisor also saw MCP servers, plugins, and account connectors, and `decision="allow"` execpolicy rules ran outside the sandbox. `--ignore-user-config --ignore-rules --disable plugins --disable apps` strips all of them while keeping the ChatGPT login (verified on codex 0.180.0).
+   - Prompts of 800 KB, in English code and in Chinese, were read to the end by `codex` and `claude` (2026-12-30). Codex source caps a message at 1,048,576 characters (not tested).
    - Known gap: system-level configuration (`/etc/codex/config.toml` or managed settings) still loads (not tested).
    - Working read-only invocation: `codex exec -s read-only --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules --disable plugins --disable apps -c approval_policy="never" --effort <effort> -C <cwd> -m <model> -o <outfile> -` with prompt on stdin. Under `--no-tools`, `-C` points to an empty scratch directory.
 3. **`claude` headless and ambient API keys**:
    - Non-interactive shells often export `ANTHROPIC_API_KEY`, silently flipping `claude` from subscription OAuth to pay-as-you-go API billing. `--bare` disables OAuth/keychain.
-   - Working read-only invocation: `env -u ANTHROPIC_API_KEY claude -p --model <model> --effort <effort> --no-session-persistence --disable-slash-commands --tools "Read,Grep,Glob" --strict-mcp-config --setting-sources "" --system-prompt "<sys>" "<prompt>"`.
+   - Working read-only invocation: `env -u ANTHROPIC_API_KEY claude -p --model <model> --effort <effort> --no-session-persistence --disable-slash-commands --tools "Read,Grep,Glob" --strict-mcp-config --setting-sources "" --system-prompt "<sys>"` with prompt on stdin.
 4. **Caller auto-detection**:
    - Pure environment-variable check: `ANTIGRAVITY_CONVERSATION_ID` (`agy`), `CODEX_THREAD_ID` (`codex`), `CLAUDECODE` / `CLAUDE_CODE_SESSION_ID` (`claude`). No PID-tree crawling or transcript reads.
 

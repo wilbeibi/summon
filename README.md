@@ -66,7 +66,7 @@ git diff origin/main...HEAD > /tmp/change.diff
 summon review --plan /tmp/change.diff --with-tools "Which callers does this change break?"
 ```
 
-Files over 24,000 characters are cut, and `summon` prints a warning. `--dry-run` prints the resolved route, contract, and exact bundle without calling an advisor.
+`summon` sends the whole file or nothing. When the prompt is over 800,000 bytes (120,000 for Antigravity advisors), it stops before calling anyone and asks you to split the file. `--dry-run` prints the resolved route, contract, and exact bundle without calling an advisor.
 
 ## Audit Trail & Ratings
 

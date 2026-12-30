@@ -43,7 +43,7 @@ git diff origin/main...HEAD > /tmp/change.diff
 summon review --topic critic --plan /tmp/change.diff --with-tools "Which callers does this change break?"
 ```
 
-If `summon` warns that the file was cut, split the diff by path and review each part.
+`summon` never cuts the file. If it exits because the prompt is too large, nothing was sent: split the diff by path, review each part, and tell the user which parts were reviewed separately, since a problem that spans two parts can be missed.
 
 ## When an Advisor Fails
 

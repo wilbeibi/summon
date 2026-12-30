@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-MAX_PLAN_CHARS = 24_000
-
 
 @dataclass(frozen=True)
 class CallerIdentity:
@@ -56,8 +54,6 @@ def assemble_bundle(
     plan_block = ""
     if plan_path is not None:
         plan_text = plan_path.read_text(encoding="utf-8", errors="replace")
-        if len(plan_text) > MAX_PLAN_CHARS:
-            plan_text = plan_text[:MAX_PLAN_CHARS] + "\n... [plan truncated]"
         plan_block = f'<plan_document path="{plan_path}">\n{plan_text}\n</plan_document>\n\n'
 
     q_block = question.strip() or (

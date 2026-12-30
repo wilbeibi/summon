@@ -13,7 +13,7 @@ from typing import Any
 
 from . import __version__
 from .adapters import ADAPTERS, RUNNER_ORDER, DoctorCheck, detect_caller_from_env
-from .bundle import MAX_PLAN_CHARS, CallerIdentity
+from .bundle import CallerIdentity
 from .config import Config, ConfigError, config_dir, load_config
 from .engine import ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation, outcome_label
 from .ledger import Ledger, collect_failures
@@ -226,9 +226,6 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
         if not pfile.is_file():
             raise ConfigError(f"plan file not found at {pfile}. Pass an existing file to --plan.")
         plan_path_str = str(pfile.resolve())
-        size = len(pfile.read_text(encoding="utf-8", errors="replace"))
-        if size > MAX_PLAN_CHARS:
-            _eprint(f"[summon] {pfile} has {size} characters; advisors see only the first {MAX_PLAN_CHARS}.")
 
     if not (question or plan_path_str):
         raise ConfigError("nothing to review. Pass a question or --plan <file>.")

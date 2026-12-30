@@ -62,6 +62,9 @@ class HarnessAdapter:
     name: str = ""
     uses_output_file: bool = False
     use_scratch_cwd_on_no_tools: bool = False
+    # Whole prompt in UTF-8 bytes, which track tokens across languages better than characters do.
+    # The largest size claude and codex were seen to read to the end.
+    max_prompt_bytes: int = 800_000
 
     def find_bin(self) -> str:
         raise NotImplementedError
@@ -156,9 +159,8 @@ class ClaudeAdapter(HarnessAdapter):
             "--strict-mcp-config",
             "--setting-sources", "",
             "--system-prompt", contract,
-            bundle,
         ]
-        return argv, None, child_env(strip_anthropic_key=True)
+        return argv, bundle, child_env(strip_anthropic_key=True)
 
     def detect_caller(self, cwd: str) -> CallerIdentity | None:
         if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION_ID"):
@@ -242,6 +244,9 @@ class CodexAdapter(HarnessAdapter):
 
 class AgyAdapter(HarnessAdapter):
     name = "agy"
+    # agy drops everything past about 191,000 bytes of a message and still exits 0 (agy 1.6.6), and
+    # Linux rejects any single argument of 128 KiB or more.
+    max_prompt_bytes = 120_000
     use_scratch_cwd_on_no_tools = True
 
     def find_bin(self) -> str:

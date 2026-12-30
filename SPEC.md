@@ -57,7 +57,8 @@ Each list is sorted newest first and capped by `--limit` (default 20).
 ### 5.1 Bundle
 Every review sends only the question and optional `--plan` file. `summon` never reads session transcripts or runs `git diff` to build prompts. A review with neither a question (arg or stdin) nor `--plan` exits `2`.
 
-- **`--plan <file>`**: Reads `<file>` (capped at 24,000 chars; a longer file prints a warning) into `<plan_document>` and defaults to **`--no-tools`** unless `--with-tools` is passed.
+- **`--plan <file>`**: Reads all of `<file>` into `<plan_document>` and defaults to **`--no-tools`** unless `--with-tools` is passed.
+- **Size limit**: The whole prompt (contract, question, and file) may be at most 800,000 UTF-8 bytes for `claude` and `codex` advisors and 120,000 for `agy`. If it is over the limit of any selected advisor, `summon` names that advisor and exits `2` before calling any advisor or writing a ledger row. Input is never truncated. `--dry-run` applies the same check.
 - **`--no-tools`**: Disables read-only repo tools (`claude --tools ""`, `agy` denying `read_file(/)` + empty scratch cwd, `codex` empty scratch cwd via `-C`).
 
 ### 5.2 Cost & Isolation Controls

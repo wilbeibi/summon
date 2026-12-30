@@ -401,28 +401,67 @@ class ParallelPanelTests(unittest.TestCase):
 
 
 class CliAndDoctorBoundaryTests(unittest.TestCase):
-    def test_fresh_bundle_plan_truncation_and_empty_request_rejection(self) -> None:
-        # Oracle: SPEC.md Section 5.1 (fresh-only bundle, empty request exits 2, >24,000 char plan warns).
+    def test_empty_request_is_rejected(self) -> None:
+        # Oracle: SPEC.md Section 5.1 (a review with neither a question nor --plan exits 2).
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            env = _clean_env(HOME=tmp, SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=str(tmp_path / "state"))
+            env = _clean_env(HOME=tmp, SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=str(Path(tmp) / "state"))
             empty = subprocess.run(
                 [sys.executable, BIN_SUMMON, "review", "--dry-run"],
                 capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
             )
             self.assertEqual(empty.returncode, 2)
 
-            plan = tmp_path / "change.diff"
-            for size, warned in ((24_000, False), (24_001, True)):
-                with self.subTest(size=size):
-                    plan.write_text("x" * size, encoding="utf-8")
-                    run = subprocess.run(
-                        [sys.executable, BIN_SUMMON, "review", "--dry-run", "--plan", str(plan), "Check it"],
-                        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+    def test_advisor_gets_the_whole_plan_or_is_never_called(self) -> None:
+        # Oracle: SPEC.md Section 5.1 (size limit in UTF-8 bytes: 800,000 for claude/codex, 120,000 for agy;
+        # over any selected advisor's limit exits 2 before any call or ledger row; never truncated).
+        # claude and codex must get it on stdin: Linux rejects a single argument of 128 KiB or more.
+        cases = (
+            # targets, plan body, advisors named as too small (empty: the review runs)
+            ("opus", "x" * 790_000, ()),
+            ("codex", "x" * 790_000, ()),
+            ("gemini", "x" * 110_000, ()),
+            ("opus", "x" * 800_000, ("opus",)),
+            ("codex", "x" * 800_000, ("codex",)),
+            ("gemini", "x" * 120_000, ("gemini",)),
+            ("gemini", "\u5b57" * 40_000, ("gemini",)),
+            ("opus,gemini", "x" * 150_000, ("gemini",)),
+        )
+        for targets, body, too_small in cases:
+            with self.subTest(to=targets, chars=len(body)), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                shutil.copy(ROOT / "tests" / "fixtures" / "routes.toml", tmp_path / "config.toml")
+                fake_bin = tmp_path / "bin"
+                fake_bin.mkdir()
+                received = tmp_path / "received.txt"
+                for name in ("claude", "codex", "agy"):
+                    (fake_bin / name).write_text(
+                        f"#!{sys.executable}\n"
+                        "import sys\n"
+                        f"text = ' '.join(sys.argv) if {name!r} == 'agy' else sys.stdin.read()\n"
+                        f"open({str(received)!r}, 'a', encoding='utf-8').write(text)\n"
+                        "print('VERDICT: PROCEED')\n",
+                        encoding="utf-8",
                     )
+                    (fake_bin / name).chmod(0o755)
+                plan = tmp_path / "change.diff"
+                plan.write_text(f"HEAD-MARK{body}TAIL-MARK", encoding="utf-8")
+                env = _clean_env(
+                    HOME=tmp, PATH=f"{fake_bin}:/usr/bin:/bin", SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=str(tmp_path / "state")
+                )
+                run = subprocess.run(
+                    [sys.executable, BIN_SUMMON, "review", "--to", targets, "--plan", str(plan), "Check it"],
+                    capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, cwd=tmp,
+                )
+                if too_small:
+                    self.assertEqual(run.returncode, 2, run.stderr)
+                    named = tuple(a for a in targets.split(",") if f"{a} (limit" in run.stderr)
+                    self.assertEqual(named, too_small, run.stderr)
+                    self.assertFalse(received.exists(), "an advisor was called with an oversized prompt")
+                    self.assertFalse((tmp_path / "state" / "events.jsonl").exists())
+                else:
                     self.assertEqual(run.returncode, 0, run.stderr)
-                    self.assertEqual("first 24000" in run.stderr, warned, run.stderr)
-                    self.assertEqual("[plan truncated]" in run.stdout, warned)
+                    whole = f"HEAD-MARK{body}TAIL-MARK" in received.read_text(encoding="utf-8")
+                    self.assertTrue(whole, "the advisor did not receive the whole plan")
 
     def test_cli_global_flags_recursion_guard_and_ambient_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

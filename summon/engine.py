@@ -351,7 +351,21 @@ def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
         raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
     bundle = assemble_bundle(req.identity, question=req.question, plan_path=plan_file)
     contract = build_advisor_contract(req.decision.focus, no_tools=req.no_tools)
+    _require_prompt_fits(req, len(f"{contract}\n\n{bundle}".encode("utf-8")))
     return bundle, contract
+
+
+def _require_prompt_fits(req: ConsultRequest, size: int) -> None:
+    """Refuse an oversized review before any advisor runs, so no verdict rests on part of the input."""
+    limits = {spec.advisor_id: get_adapter(spec.runner).max_prompt_bytes for spec in req.decision.advisors}
+    too_small = [f"{advisor_id} (limit {limit:,})" for advisor_id, limit in limits.items() if size > limit]
+    if too_small:
+        source = f"with {req.plan_path}, the prompt" if req.plan_path else "the prompt"
+        raise ConfigError(
+            f"{source} is {size:,} bytes, too large for {', '.join(too_small)}. Nothing was sent. "
+            "Split the input, for example one diff per path, and review each part; "
+            "or name advisors with a higher limit in --to."
+        )
 
 
 def _git_head(cwd: str) -> str:
