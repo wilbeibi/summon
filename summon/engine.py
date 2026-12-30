@@ -217,7 +217,7 @@ def run_advisor(
                 output_text = file_txt
 
         if code != 0 or not output_text:
-            err = (stderr.strip() or stdout.strip() or f"exit code {code}")[:400]
+            err = (stderr.strip() or stdout.strip() or f"exit code {code}")[-400:]  # CLIs print the reason last
             if _stop_signal is not None:
                 err = f"stopped by {_stop_signal.name} before it finished"
             return AdvisorResult(

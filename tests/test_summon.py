@@ -746,6 +746,32 @@ keywords = ["ablation"]
             self.assertIn("timed out", run.stderr)
             self.assertNotIn("summon doctor", run.stderr)
 
+    def test_a_failed_advisor_reports_the_end_of_its_error_output(self) -> None:
+        # Regression: codex prints a banner and the prompt before its error, so keeping the start of
+        # stderr hid "You've hit your usage limit" from the user and the ledger.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shutil.copy(ROOT / "tests" / "fixtures" / "routes.toml", tmp_path / "config.toml")
+            fake_codex = tmp_path / "bin" / "codex"
+            fake_codex.parent.mkdir()
+            fake_codex.write_text(
+                f"#!{sys.executable}\nimport sys\n"
+                "sys.exit('OpenAI Codex banner\\n' + 'prompt line\\n' * 500 + 'ERROR: usage limit reached')\n",
+                encoding="utf-8",
+            )
+            fake_codex.chmod(0o755)
+            env = _clean_env(
+                HOME=tmp, PATH=f"{fake_codex.parent}:/usr/bin:/bin", SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=str(tmp_path / "state")
+            )
+            run = subprocess.run(
+                [sys.executable, BIN_SUMMON, "review", "--to", "codex", "check"],
+                capture_output=True, text=True, env=env, cwd=tmp, stdin=subprocess.DEVNULL,
+            )
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn("ERROR: usage limit reached", run.stderr)
+            row = json.loads((tmp_path / "state" / "events.jsonl").read_text())
+            self.assertIn("ERROR: usage limit reached", row["error_message"])
+
 
 class FailureCollectionTests(unittest.TestCase):
     def test_rate_and_miss_feed_the_failure_report(self) -> None:
