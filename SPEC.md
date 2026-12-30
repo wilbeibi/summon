@@ -65,7 +65,7 @@ Every review sends only the question and optional `--plan` file. `summon` never 
 - `claude` subprocesses strip `ANTHROPIC_API_KEY`, pass `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, and pass `--effort <advisor.effort>`.
 - `codex` subprocesses pass `--effort <advisor.effort>` and load no user config, execpolicy rule, MCP server, plugin, account connector, or hook.
 - `agy` subprocesses pass `--effort <advisor.effort>`, `--sandbox`, and path-prefix deny rules.
-- Every advisor runs in its own POSIX process group; timeout, Ctrl-C, `SIGTERM`, and `SIGHUP` terminate all active advisor process groups.
+- Every advisor runs in its own POSIX process group; timeout, Ctrl-C, `SIGTERM`, and `SIGHUP` terminate all active advisor process groups. After a signal, `summon` still records one row per advisor (`error` for those it stopped), prints the answers that had finished, and exits `128 + signal`.
 
 ### 5.3 Parallel Panel Output
 When `len(selected_advisors) > 1`:

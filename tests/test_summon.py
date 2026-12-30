@@ -337,6 +337,63 @@ class ParallelPanelTests(unittest.TestCase):
             self.assertEqual(by_advisor["gemini"]["output"], gemini_text)
             self.assertEqual({e["question"] for e in events}, {"Check plan"})
 
+    def test_ctrl_c_stops_the_panel_and_keeps_the_finished_answer(self) -> None:
+        # Oracle: DESIGN.md Invariant 4 (Ctrl-C kills every advisor group, including a member that ignores
+        # SIGTERM) and Section 4 (one consult row per advisor call on every exit).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shutil.copy(ROOT / "tests" / "fixtures" / "routes.toml", tmp_path / "config.toml")
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            opus_pid, stubborn_pid = tmp_path / "opus.pid", tmp_path / "stubborn.pid"
+            stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(20)"
+            stubs = {
+                "claude": f"open({str(opus_pid)!r} + '.tmp', 'w').write(str(os.getpid()))\n"
+                f"os.rename({str(opus_pid)!r} + '.tmp', {str(opus_pid)!r})\n"
+                "print('VERDICT: ADJUST. finished in time')\n",
+                # Reports ready only once summon has collected the other advisor's answer.
+                "agy": f"p = subprocess.Popen([sys.executable, '-c', {stubborn!r}], stdout=subprocess.PIPE)\n"
+                "p.stdout.readline()\n"
+                f"while not os.path.exists({str(opus_pid)!r}): time.sleep(0.02)\n"
+                "try:\n"
+                f"    while True: os.kill(int(open({str(opus_pid)!r}).read()), 0); time.sleep(0.02)\n"
+                "except ProcessLookupError: pass\n"
+                f"open({str(stubborn_pid)!r} + '.tmp', 'w').write(str(p.pid))\n"
+                f"os.rename({str(stubborn_pid)!r} + '.tmp', {str(stubborn_pid)!r})\n"
+                "time.sleep(20)\n",
+            }
+            for name, body in stubs.items():
+                (fake_bin / name).write_text(f"#!{sys.executable}\nimport os, subprocess, sys, time\n{body}", encoding="utf-8")
+                (fake_bin / name).chmod(0o755)
+            env = _clean_env(
+                HOME=tmp, PATH=f"{fake_bin}:/usr/bin:/bin", SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=str(tmp_path / "state")
+            )
+            proc = subprocess.Popen(
+                [sys.executable, BIN_SUMMON, "review", "--to", "opus,gemini", "--timeout", "15", "check"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=tmp,
+                # A suite run as a shell background job would otherwise hand down an ignored SIGINT.
+                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            )
+            deadline = time.monotonic() + 10.0
+            while not stubborn_pid.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(stubborn_pid.exists(), "fake advisors never got ready")
+
+            proc.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = proc.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                self.fail("summon kept waiting for the panel after Ctrl-C")
+            self.assertEqual(proc.returncode, 128 + signal.SIGINT, stderr)
+            self.assertIn("finished in time", stdout)
+            rows = [json.loads(ln) for ln in (tmp_path / "state" / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([(r["advisor"], r["status"]) for r in rows], [("opus", "ok"), ("gemini", "error")])
+            time.sleep(0.1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(stubborn_pid.read_text()), 0)
+
     def test_an_answer_without_a_verdict_line_is_never_given_one(self) -> None:
         # Oracle: SPEC.md Section 5.3 (no VERDICT line -> verdict null, status ok, text still printed).
         quota = "Error: RESOURCE_EXHAUSTED: quota exhausted"
@@ -436,7 +493,8 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
                 for name in ("claude", "codex", "agy"):
                     (fake_bin / name).write_text(
                         f"#!{sys.executable}\n"
-                        "import sys\n"
+                        "import sys, time\n"
+                        "time.sleep(0.5)  # a CLI that starts slowly must still get all of it\n"
                         f"text = ' '.join(sys.argv) if {name!r} == 'agy' else sys.stdin.read()\n"
                         f"open({str(received)!r}, 'a', encoding='utf-8').write(text)\n"
                         "print('VERDICT: PROCEED')\n",

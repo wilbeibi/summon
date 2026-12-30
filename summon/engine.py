@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import re
@@ -27,8 +27,8 @@ _VERDICT_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-_ACTIVE_PROCS_LOCK = threading.Lock()
-_ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
+STOP_POLL_S = 0.2
+_stop_signal: signal.Signals | None = None  # written only by the handler in _stop_on_signal
 
 
 @dataclass(frozen=True)
@@ -50,6 +50,7 @@ class PanelResult:
     formatted_output: str
     results: tuple[AdvisorResult, ...]
     duration_ms: int
+    stop_signal: int = 0  # the signal that ended the panel early, or 0
 
 
 @dataclass(frozen=True)
@@ -73,56 +74,41 @@ def outcome_label(status: str, verdict: str | None) -> str:
     return (verdict or "none") if status == "ok" else status
 
 
-def _kill_process_groups(procs: list[subprocess.Popen[str]], grace_s: float = 1.5) -> None:
-    targets: list[tuple[subprocess.Popen[str], int]] = []
-    for proc in procs:
-        try:
-            pgid = os.getpgid(proc.pid)
-        except OSError:
-            continue
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-            targets.append((proc, pgid))
-        except OSError:
-            continue
-    if not targets:
-        return
+def _kill_process_group(proc: subprocess.Popen[str], grace_s: float = 1.0) -> None:
+    """SIGTERM the advisor's group, then SIGKILL it if any member is left, even one that outlived its leader."""
+    # start_new_session makes the advisor a group leader, so its pid still names the group after it exits.
     deadline = time.monotonic() + grace_s
-    while time.monotonic() < deadline:
-        if all(proc.poll() is not None for proc, _ in targets):
-            return
-        time.sleep(0.05)
-    for proc, pgid in targets:
-        if proc.poll() is None:
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except OSError:
-                pass
-
-
-def _kill_process_group(proc: subprocess.Popen[str]) -> None:
-    _kill_process_groups([proc])
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        while time.monotonic() < deadline:
+            time.sleep(0.05)
+            proc.poll()  # reap the leader; an unreaped one keeps its group visible
+            os.killpg(proc.pid, 0)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass  # the group is gone
 
 
 @contextmanager
-def _termination_cleanup() -> Iterator[None]:
-    """Terminate all active advisor process groups when summon receives SIGTERM or SIGHUP."""
+def _stop_on_signal() -> Iterator[None]:
+    """Turn SIGINT, SIGTERM, and SIGHUP into a stop request, so results are recorded before summon exits.
+
+    The handler only sets a flag. Each call to run_bounded_process sees it and kills the process it started.
+    """
+    global _stop_signal
+    _stop_signal = None
     if threading.current_thread() is not threading.main_thread():
         yield
         return
 
-    handled = [sig for sig in (signal.SIGTERM, signal.SIGHUP) if hasattr(signal, sig.name)]
+    def _request_stop(signum: int, _frame: object) -> None:
+        global _stop_signal
+        _stop_signal = signal.Signals(signum)
+
     previous: dict[signal.Signals, object] = {}
-
-    def _on_signal(signum: int, _frame: object) -> None:
-        with _ACTIVE_PROCS_LOCK:
-            procs = list(_ACTIVE_PROCS)
-        _kill_process_groups(procs, grace_s=1.0)
-        raise SystemExit(128 + signum)
-
-    for sig in handled:
-        previous[sig] = signal.getsignal(sig)
-        signal.signal(sig, _on_signal)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) is not signal.SIG_IGN:  # keep what nohup or a background shell job ignores
+            previous[sig] = signal.signal(sig, _request_stop)
     try:
         yield
     finally:
@@ -138,34 +124,40 @@ def run_bounded_process(
     timeout_s: int,
     stdin_text: str | None = None,
 ) -> tuple[str, str, int, bool]:
-    proc = subprocess.Popen(
-        argv,
-        stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        cwd=cwd if cwd and os.path.isdir(cwd) else None,
-        env=env,
-        start_new_session=True,
-    )
-    with _ACTIVE_PROCS_LOCK:
-        _ACTIVE_PROCS.add(proc)
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as stdin_file:
+        # A file, not a pipe: on Python 3.11, retrying communicate() after a timeout drops unsent input.
+        stdin_file.write(stdin_text or "")
+        stdin_file.seek(0)
+        proc = subprocess.Popen(
+            argv,
+            stdin=stdin_file,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=cwd if cwd and os.path.isdir(cwd) else None,
+            env=env,
+            start_new_session=True,
+        )
+    deadline = time.monotonic() + timeout_s
     try:
-        stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout_s)
-        return stdout or "", stderr or "", int(proc.returncode or 0), False
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        try:
-            stdout, stderr = proc.communicate(timeout=1)
-        except Exception:
-            stdout, stderr = "", ""
-        return stdout or "", stderr or "", 124, True
+        while True:
+            try:
+                left = max(0.0, deadline - time.monotonic())
+                stdout, stderr = proc.communicate(timeout=min(STOP_POLL_S, left))
+                return stdout or "", stderr or "", int(proc.returncode or 0), False
+            except subprocess.TimeoutExpired:
+                if _stop_signal is not None or time.monotonic() >= deadline:
+                    break
     except BaseException:
         _kill_process_group(proc)
         raise
-    finally:
-        with _ACTIVE_PROCS_LOCK:
-            _ACTIVE_PROCS.discard(proc)
+    timed_out = _stop_signal is None
+    _kill_process_group(proc)
+    try:
+        stdout, stderr = proc.communicate(timeout=1)
+    except Exception:
+        stdout, stderr = "", ""
+    return stdout or "", stderr or "", 124 if timed_out else 128 + int(_stop_signal or 0), timed_out
 
 
 def run_advisor(
@@ -226,6 +218,8 @@ def run_advisor(
 
         if code != 0 or not output_text:
             err = (stderr.strip() or stdout.strip() or f"exit code {code}")[:400]
+            if _stop_signal is not None:
+                err = f"stopped by {_stop_signal.name} before it finished"
             return AdvisorResult(
                 advice_id=aid,
                 advisor_id=advisor.advisor_id,
@@ -335,12 +329,11 @@ def run_panel(
         res = run_advisor(spec, contract, bundle, cwd, t_sec, no_tools=no_tools)
         return spec, res
 
-    with _termination_cleanup():
-        if len(advisors) == 1:
-            pairs = [_call_one(advisors[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
-                pairs = list(pool.map(_call_one, advisors))
+    if len(advisors) == 1:
+        pairs = [_call_one(advisors[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
+            pairs = list(pool.map(_call_one, advisors))
 
     return format_panel_output(pairs, int((time.monotonic() - t0) * 1000), panel_id=pid)
 
@@ -383,38 +376,39 @@ def _git_head(cwd: str) -> str:
 def execute_consultation(ledger: Ledger, req: ConsultRequest) -> PanelResult:
     head_sha = _git_head(req.identity.cwd)  # before the call: a commit made during the review was not reviewed
     bundle, contract = build_bundle_and_contract(req)
-    panel = run_panel(
-        req.decision.advisors,
-        contract,
-        bundle,
-        req.identity.cwd,
-        no_tools=req.no_tools,
-        timeout_override=req.timeout_override,
-    )
-    for spec, res in zip(req.decision.advisors, panel.results):
-        ledger.record_consult(
-            advice_id=res.advice_id,
-            panel_id=panel.panel_id,
-            caller=req.identity.caller,
-            caller_model=req.identity.caller_model,
-            session_id=req.identity.session_id,
-            cwd=req.identity.cwd,
-            route=req.decision.route_name,
-            matched_by=req.decision.matched_by,
-            panel_size=len(req.decision.advisors),
-            panel_status=panel.status,
-            advisor=spec.advisor_id,
-            runner=spec.runner,
-            advisor_model=spec.model,
+    with _stop_on_signal():
+        panel = run_panel(
+            req.decision.advisors,
+            contract,
+            bundle,
+            req.identity.cwd,
             no_tools=req.no_tools,
-            plan_path=req.plan_path,
-            question=req.question,
-            status=res.status,
-            verdict=res.verdict,
-            output=res.raw_output,
-            duration_ms=res.duration_ms,
-            exit_code=res.exit_code,
-            error_message=res.error_message,
-            head_sha=head_sha,
+            timeout_override=req.timeout_override,
         )
-    return panel
+        for spec, res in zip(req.decision.advisors, panel.results):
+            ledger.record_consult(
+                advice_id=res.advice_id,
+                panel_id=panel.panel_id,
+                caller=req.identity.caller,
+                caller_model=req.identity.caller_model,
+                session_id=req.identity.session_id,
+                cwd=req.identity.cwd,
+                route=req.decision.route_name,
+                matched_by=req.decision.matched_by,
+                panel_size=len(req.decision.advisors),
+                panel_status=panel.status,
+                advisor=spec.advisor_id,
+                runner=spec.runner,
+                advisor_model=spec.model,
+                no_tools=req.no_tools,
+                plan_path=req.plan_path,
+                question=req.question,
+                status=res.status,
+                verdict=res.verdict,
+                output=res.raw_output,
+                duration_ms=res.duration_ms,
+                exit_code=res.exit_code,
+                error_message=res.error_message,
+                head_sha=head_sha,
+            )
+        return replace(panel, stop_signal=int(_stop_signal or 0))

@@ -147,7 +147,7 @@ def _print_panel_result(panel: PanelResult, decision: RouteDecision, ns: argpars
         return 1 if all_failed else 0
 
     if all_failed:
-        hint = "" if all(r.status == "timeout" for r in panel.results) else " Run `summon doctor` to check CLI auth."
+        hint = "" if panel.stop_signal or all(r.status == "timeout" for r in panel.results) else " Run `summon doctor` to check CLI auth."
         _eprint(f"summon error: {panel.formatted_output}.{hint}", quiet=False)
         return 1
 
@@ -288,7 +288,8 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
         quiet=ns.quiet,
     )
     panel = execute_consultation(ledger, req)
-    return _print_panel_result(panel, decision, ns)
+    code = _print_panel_result(panel, decision, ns)
+    return 128 + panel.stop_signal if panel.stop_signal else code
 
 
 def _update_check() -> DoctorCheck:
