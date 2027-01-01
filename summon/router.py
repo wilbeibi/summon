@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import difflib
 from fnmatch import fnmatchcase
 
+from .adapters import cli_effort as cli_effort_for
 from .config import VALID_EFFORTS, AdvisorSpec, Config, RouteSpec
 
 
@@ -182,10 +183,13 @@ def _build_decision(
     *,
     cli_effort: str = "",
 ) -> RouteDecision:
-    advisors = tuple(
-        replace(config.advisors[a], effort=cli_effort) if cli_effort and cli_effort != config.advisors[a].effort else config.advisors[a]
-        for a in selected_ids
-    )
+    advisors = []
+    for advisor_id in selected_ids:
+        spec = config.advisors[advisor_id]
+        requested = cli_effort or spec.effort
+        sent = cli_effort_for(spec.runner, requested)
+        advisors.append(replace(spec, effort=sent) if sent != spec.effort else spec)
+    advisors = tuple(advisors)
     return RouteDecision(
         route_name=route_name,
         matched_by=matched_by,

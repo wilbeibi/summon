@@ -282,9 +282,9 @@ fanout = 2
         r_default = resolve_route(cfg, RoutingContext(explicit_topic="critic"))
         self.assertEqual([a.effort for a in r_default.advisors], ["high", "high"])
 
-        # CLI --effort overrides advisor default.
+        # CLI --effort overrides advisor default, then each runner clamp decides what is sent.
         r_cli = resolve_route(cfg, RoutingContext(explicit_topic="critic", effort_override="max"))
-        self.assertEqual([a.effort for a in r_cli.advisors], ["max", "max"])
+        self.assertEqual([a.effort for a in r_cli.advisors], ["high", "high"])
 
         with self.assertRaises(RoutingError):
             resolve_route(cfg, RoutingContext(explicit_topic="critic", effort_override="turbo"))
@@ -896,7 +896,7 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
                 ("agy", ["--topic", "critic"], ["codex-astra", "opus"], {"codex-astra": "high", "opus": "high"}),
                 ("agy", ["--topic", "prose"], ["opus"], {"opus": "high"}),
                 ("agy", ["--topic", "cua"], ["opus"], {"opus": "high"}),
-                ("codex", ["--topic", "critic", "--effort", "xhigh"], ["neon", "opus"], {"neon": "xhigh", "opus": "xhigh"}),
+                ("codex", ["--topic", "critic", "--effort", "xhigh"], ["neon", "opus"], {"neon": "xhigh", "opus": "high"}),
             ]
             for caller, flags, want_advisors, want_efforts in cases:
                 with self.subTest(caller=caller, flags=flags):
@@ -1286,16 +1286,31 @@ class FailureCollectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_claude = root / "claude"
-            fake_claude.write_text("#!/bin/sh\necho 'VERDICT: PROCEED. Looks clean.'\n", encoding="utf-8")
+            fake_claude.write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/claude.argv\"\necho 'VERDICT: PROCEED. Looks clean.'\n",
+                encoding="utf-8",
+            )
             fake_claude.chmod(0o755)
             env = _clean_env(PATH=f"{tmp}:/usr/bin:/bin", SUMMON_STATE_DIR=tmp, SUMMON_CONFIG_DIR=tmp)
+            dry = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "review", "--dry-run", "--to", "opus", "--effort", "max", "check"],
+                capture_output=True, text=True, env=env, cwd=tmp, check=True,
+            )
+            self.assertEqual(json.loads(dry.stdout)["efforts"], {"opus": "high"})
             run = subprocess.run(
                 [sys.executable, BIN_SUMMON, "review", "--to", "opus", "--effort", "max", "check"],
                 capture_output=True, text=True, env=env, cwd=tmp, stdin=subprocess.DEVNULL,
             )
             self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("opus(claude:opus@high)", run.stderr)
+            argv = (root / "claude.argv").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(argv[argv.index("--effort") + 1], "high")
             row = json.loads((root / "events.jsonl").read_text(encoding="utf-8").splitlines()[0])
-            self.assertEqual(row["advisor_effort"], "max")
+            self.assertEqual(row["advisor_effort"], "high")
+            stats = json.loads(subprocess.check_output(
+                [sys.executable, BIN_SUMMON, "log", "--stats", "--json"], env=env, text=True,
+            ))
+            self.assertEqual(stats["opus"]["breakdown"][0]["effort"], "high")
 
     def test_rate_and_miss_feed_the_failure_report(self) -> None:
         # Oracle: SPEC.md Section 4 (failure report = advice whose newest rating is noise + recorded misses;
