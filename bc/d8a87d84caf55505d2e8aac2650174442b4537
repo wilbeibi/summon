@@ -1,0 +1,33 @@
+DESIGN.md
+  s_8883d43ab168d8::t_79b184b6b130e4 19,28
+README.md
+  s_8883d43ab168d8::t_8fe9e752bc058c 60,71-72,77-79
+SPEC.md
+  s_8883d43ab168d8::t_b0dd6b80f5764e 53-54,60,73-74,79,91-92
+skills/summon/SKILL.md
+  s_8883d43ab168d8::t_27044d654e5485 35-37,52-57,92
+summon/cli.py
+  s_8883d43ab168d8::t_c1fd1b9add94c6 18-19,63,72-76,121-135,168-175,238-239,316-329,420-433,435,442-444,455-456
+summon/engine.py
+  s_8883d43ab168d8::t_986e4965d1a3c3 5,17,31,94,109,117,315-316,319-321,324-325,327-329,331-345,351-358,388-394,396-414,416-424,426-440
+summon/ledger.py
+  s_8883d43ab168d8::t_71545de2dc34ba 10,198-217
+tests/test_summon.py
+  s_8883d43ab168d8::t_df54d35647b7df 280-310,479-481,781,807-808,814-826
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bcd8a87d84caf55505d2e8aac2650174442b4537",
+  "prompts": {},
+  "sessions": {
+    "s_8883d43ab168d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2ce64-6dde-73b3-8d54-972820b59500",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Hongyi Shen <wilbeibi@gmail.com>"
+    }
+  }
+}
