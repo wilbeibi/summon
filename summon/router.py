@@ -31,7 +31,6 @@ class RouteDecision:
     focus: str
     candidates: tuple[str, ...]
     skipped: tuple[str, ...]
-    self_fallback: bool = False
 
 
 def _suggest(bad: str, choices: list[str]) -> str:
@@ -70,9 +69,7 @@ def _pick_advisors(
     caller: str,
     caller_model: str,
     fanout: int = 1,
-    *,
-    distinct_runners: bool = True,
-) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Select up to `fanout` advisors, skipping the caller's own family and preferring distinct providers."""
     eligible: list[str] = []
     seen_backends: set[tuple[str, str]] = set()
@@ -92,10 +89,10 @@ def _pick_advisors(
         seen_backends.add(backend_key)
 
     if not eligible:
-        return (candidates[0],), tuple(skipped_self), True
+        return (candidates[0],), tuple(skipped_self)
 
     selected: list[str] = []
-    if fanout > 1 and distinct_runners:
+    if fanout > 1:
         seen_runners: set[str] = set()
         for adv_id in eligible:
             if len(selected) >= fanout:
@@ -113,7 +110,7 @@ def _pick_advisors(
         if adv_id not in selected:
             selected.append(adv_id)
 
-    return tuple(selected), tuple(skipped_self), False
+    return tuple(selected), tuple(skipped_self)
 
 
 def _require_route(topic: str, config: Config) -> RouteSpec:
@@ -125,11 +122,6 @@ def _require_route(topic: str, config: Config) -> RouteSpec:
     raise RoutingError(f"unknown topic {topic!r}.{hint}")
 
 
-def _resolve_effort(spec: AdvisorSpec, route_effort: str, cli_effort: str) -> AdvisorSpec:
-    effective = cli_effort or route_effort or spec.effort
-    return replace(spec, effort=effective) if effective != spec.effort else spec
-
-
 def _build_decision(
     route_name: str,
     matched_by: str,
@@ -139,19 +131,20 @@ def _build_decision(
     candidates: tuple[str, ...],
     skipped: tuple[str, ...] = (),
     *,
-    route_effort: str = "",
     cli_effort: str = "",
-    self_fallback: bool = False,
 ) -> RouteDecision:
+    advisors = tuple(
+        replace(config.advisors[a], effort=cli_effort) if cli_effort and cli_effort != config.advisors[a].effort else config.advisors[a]
+        for a in selected_ids
+    )
     return RouteDecision(
         route_name=route_name,
         matched_by=matched_by,
         advisor_ids=selected_ids,
-        advisors=tuple(_resolve_effort(config.advisors[a], route_effort, cli_effort) for a in selected_ids),
+        advisors=advisors,
         focus=focus,
         candidates=candidates,
         skipped=skipped,
-        self_fallback=self_fallback,
     )
 
 
@@ -176,28 +169,26 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
             if bkey not in seen_backends:
                 dedup_ids.append(target)
                 seen_backends.add(bkey)
-        route = _require_route(ctx.explicit_topic, config) if ctx.explicit_topic else None
+        focus = _require_route(ctx.explicit_topic, config).focus if ctx.explicit_topic else ""
         chosen = tuple(dedup_ids)
         return _build_decision(
             route_name="explicit",
             matched_by=f"--to:{','.join(chosen)}",
             selected_ids=chosen,
             config=config,
-            focus=route.focus if route else "",
+            focus=focus,
             candidates=chosen,
-            route_effort=route.effort if route else "",
             cli_effort=cli_effort,
         )
 
     if ctx.explicit_topic:
         route = _require_route(ctx.explicit_topic, config)
-        chosen, skipped, self_fallback = _pick_advisors(
+        chosen, skipped = _pick_advisors(
             route.advisors,
             config,
             caller,
             ctx.caller_model,
             fanout=route.fanout,
-            distinct_runners=route.distinct_runners,
         )
         return _build_decision(
             route_name=route.name,
@@ -207,12 +198,10 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
             focus=route.focus,
             candidates=route.advisors,
             skipped=skipped,
-            route_effort=route.effort,
             cli_effort=cli_effort,
-            self_fallback=self_fallback,
         )
 
-    chosen, skipped, self_fallback = _pick_advisors(config.default_advisors, config, caller, ctx.caller_model, fanout=1)
+    chosen, skipped = _pick_advisors(config.default_advisors, config, caller, ctx.caller_model, fanout=1)
     return _build_decision(
         route_name="default",
         matched_by="default",
@@ -222,5 +211,4 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
         candidates=config.default_advisors,
         skipped=skipped,
         cli_effort=cli_effort,
-        self_fallback=self_fallback,
     )

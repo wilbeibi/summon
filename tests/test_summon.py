@@ -30,15 +30,9 @@ BIN_SUMMON = str(ROOT / "bin" / "summon")
 _CALLER_ENV_KEYS = (
     "ADVISE_DEPTH",
     "ANTIGRAVITY_CONVERSATION_ID",
-    "ANTIGRAVITY_MODEL",
-    "AGY_MODEL",
-    "GEMINI_MODEL",
     "CODEX_THREAD_ID",
-    "CODEX_MODEL",
-    "OPENAI_MODEL",
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_MODEL",
     "ANTHROPIC_MODEL",
     "SUMMON_CALLER_MODEL",
 )
@@ -159,22 +153,13 @@ skip_callers = ["agy"]
 name = "panel"
 advisors = ["opus", "fable", "codex-astra", "neon"]
 fanout = 2
-[[routes]]
-name = "same-lab"
-advisors = ["opus", "fable", "codex-astra"]
-fanout = 2
-distinct_runners = false
 """
         )
-        # Default distinct_runners=true skips fable (same runner as opus) and picks codex-astra.
+        # fanout > 1 prefers distinct runners: skips fable (same runner as opus) and picks codex-astra.
         panel = resolve_route(cfg, RoutingContext(caller="human", explicit_topic="panel"))
         self.assertEqual(panel.advisor_ids, ("opus", "codex-astra"))
 
-        # distinct_runners=false allows two distinct models on the same runner.
-        same_lab = resolve_route(cfg, RoutingContext(caller="human", explicit_topic="same-lab"))
-        self.assertEqual(same_lab.advisor_ids, ("opus", "fable"))
-
-        # Explicit --to allows same-runner pairs when the user asks for them directly.
+        # Explicit --to still allows same-runner pairs when the user asks for them directly.
         explicit = resolve_route(cfg, RoutingContext(caller="human", explicit_to=("opus", "fable")))
         self.assertEqual(explicit.advisor_ids, ("opus", "fable"))
 
@@ -198,9 +183,8 @@ fanout = 2
         )
         fallback = resolve_route(claude_only, RoutingContext(caller="human", explicit_topic="panel"))
         self.assertEqual(fallback.advisor_ids, ("opus", "fable"))
-        self.assertFalse(fallback.self_fallback)
 
-    def test_effort_precedence_and_validation(self) -> None:
+    def test_effort_override_and_validation(self) -> None:
         cfg = parse_config(
             """\
 version = 1
@@ -218,40 +202,18 @@ effort = "high"
 name = "critic"
 advisors = ["codex-astra", "opus"]
 fanout = 2
-effort = "xhigh"
-[[routes]]
-name = "plain"
-advisors = ["opus"]
 """
         )
-        # Advisor default when route sets no effort.
-        r_plain = resolve_route(cfg, RoutingContext(explicit_topic="plain"))
-        self.assertEqual([a.effort for a in r_plain.advisors], ["high"])
+        # Advisor default when no CLI override is passed.
+        r_default = resolve_route(cfg, RoutingContext(explicit_topic="critic"))
+        self.assertEqual([a.effort for a in r_default.advisors], ["high", "high"])
 
-        # Route effort overrides advisor default.
-        r_route = resolve_route(cfg, RoutingContext(explicit_topic="critic"))
-        self.assertEqual([a.effort for a in r_route.advisors], ["xhigh", "xhigh"])
-
-        # Explicit --to combined with --topic inherits route effort unless CLI --effort overrides it.
-        r_to_topic = resolve_route(cfg, RoutingContext(explicit_to="opus", explicit_topic="critic"))
-        self.assertEqual([a.effort for a in r_to_topic.advisors], ["xhigh"])
-
-        # CLI --effort wins over route and advisor effort.
+        # CLI --effort overrides advisor default.
         r_cli = resolve_route(cfg, RoutingContext(explicit_topic="critic", effort_override="max"))
         self.assertEqual([a.effort for a in r_cli.advisors], ["max", "max"])
 
         with self.assertRaises(RoutingError):
             resolve_route(cfg, RoutingContext(explicit_topic="critic", effort_override="turbo"))
-        with self.assertRaises(ConfigError):
-            parse_config(
-                '[defaults]\nadvisors = ["a"]\n[advisors.a]\nrunner="claude"\nmodel="opus"\n'
-                '[[routes]]\nname="r"\nadvisors=["a"]\neffort="invalid"\n'
-            )
-        with self.assertRaises(ConfigError):
-            parse_config(
-                '[defaults]\nadvisors = ["a"]\n[advisors.a]\nrunner="claude"\nmodel="opus"\n'
-                '[[routes]]\nname="r"\nadvisors=["a"]\ndistinct_runners="no"\n'
-            )
 
     def test_unknown_topic_or_advisor_raises_with_suggestion(self) -> None:
         with self.assertRaisesRegex(RoutingError, "Did you mean 'infra'"):
@@ -837,22 +799,19 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
             cases = [
                 ("claude", ["--topic", "oracle", "--model-hint", "claude-sonnet-5-6"], ["opus"], {"opus": "high"}),
                 ("claude", ["--topic", "plan", "--model-hint", "claude-opus-5-6"], ["neon"], {"neon": "xhigh"}),
+                ("claude", ["--topic", "debug", "--model-hint", "claude-opus-5-6"], ["neon"], {"neon": "xhigh"}),
                 ("claude", ["--topic", "review", "--model-hint", "claude-opus-5-6"], ["neon"], {"neon": "xhigh"}),
-                ("claude", ["--topic", "adversarial", "--model-hint", "claude-opus-5-6"], ["codex-astra", "neon"], {"codex-astra": "xhigh", "neon": "xhigh"}),
-                ("claude", ["--topic", "debug", "--model-hint", "claude-opus-5-6"], ["fable"], {"fable": "high"}),
-                ("claude", ["--topic", "stuck", "--model-hint", "claude-fable-5-2"], ["codex-astra"], {"codex-astra": "high"}),
-                ("claude", ["--topic", "frontend", "--model-hint", "claude-opus-5-6"], ["codex-astra"], {"codex-astra": "high"}),
+                ("claude", ["--topic", "adversarial", "--model-hint", "claude-opus-5-6"], ["codex-astra", "neon"], {"codex-astra": "high", "neon": "xhigh"}),
                 ("claude", ["--topic", "prose", "--model-hint", "claude-opus-5-6"], ["carbon"], {"carbon": "high"}),
-                ("claude", ["--topic", "quick", "--model-hint", "claude-sonnet-5-6"], ["codex"], {"codex": "medium"}),
                 ("codex", ["--topic", "oracle"], ["opus"], {"opus": "high"}),
                 ("codex", ["--topic", "review"], ["neon"], {"neon": "xhigh"}),
-                ("codex", ["--topic", "critic"], ["neon", "opus"], {"neon": "xhigh", "opus": "xhigh"}),
+                ("codex", ["--topic", "critic"], ["neon", "opus"], {"neon": "xhigh", "opus": "high"}),
                 ("agy", ["--topic", "oracle"], ["opus"], {"opus": "high"}),
                 ("agy", ["--topic", "review"], ["codex-astra"], {"codex-astra": "high"}),
-                ("agy", ["--topic", "critic"], ["codex-astra", "opus"], {"codex-astra": "xhigh", "opus": "xhigh"}),
+                ("agy", ["--topic", "critic"], ["codex-astra", "opus"], {"codex-astra": "high", "opus": "high"}),
                 ("agy", ["--topic", "prose"], ["opus"], {"opus": "high"}),
                 ("agy", ["--topic", "cua"], ["opus"], {"opus": "high"}),
-                ("codex", ["--topic", "quick", "--effort", "low"], ["sonnet"], {"sonnet": "low"}),
+                ("codex", ["--topic", "critic", "--effort", "xhigh"], ["neon", "opus"], {"neon": "xhigh", "opus": "xhigh"}),
             ]
             for caller, flags, want_advisors, want_efforts in cases:
                 with self.subTest(caller=caller, flags=flags):
@@ -863,7 +822,6 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
                     got = json.loads(run.stdout)
                     self.assertEqual(got["advisors"], want_advisors)
                     self.assertEqual(got["efforts"], want_efforts)
-                    self.assertFalse(got["self_fallback"])
 
     def test_caller_model_env_detection_and_self_fallback_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -882,7 +840,20 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
             self.assertEqual((got_auto["caller"], got_auto["caller_model"], got_auto["advisors"]), ("claude", "claude-opus-5-6", ["neon"]))
             self.assertNotIn("did not report --model-hint", auto.stderr)
 
-            # Missing --model-hint and no env model emits a helpful stderr note when skip_models cannot be checked.
+            # SUMMON_CALLER_MODEL works as an explicit fallback when runner env has no model var.
+            env_summon = _clean_env(
+                SUMMON_CONFIG_DIR=tmp,
+                SUMMON_STATE_DIR=tmp,
+                CLAUDECODE="1",
+                SUMMON_CALLER_MODEL="claude-opus-5-6",
+            )
+            fallback_env = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "review", "--dry-run", "--topic", "oracle", "check"],
+                capture_output=True, text=True, env=env_summon, check=True,
+            )
+            self.assertEqual(json.loads(fallback_env.stdout)["advisors"], ["neon"])
+
+            # Missing --model-hint and no env model emits a stderr note when skip_models cannot be checked.
             env_claude_no_model = _clean_env(SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=tmp, CLAUDECODE="1")
             no_hint = subprocess.run(
                 [sys.executable, BIN_SUMMON, "--json", "review", "--dry-run", "--topic", "oracle", "check"],
@@ -891,7 +862,7 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
             self.assertEqual(json.loads(no_hint.stdout)["advisors"], ["opus"])
             self.assertIn("did not report --model-hint", no_hint.stderr)
 
-            # Self-fallback warns on stderr and sets self_fallback=True when every candidate excludes the caller.
+            # Self-fallback warns on stderr when every candidate excludes the caller.
             only_codex = Path(tmp) / "only_codex.toml"
             only_codex.write_text(
                 '[defaults]\nadvisors = ["codex"]\n[advisors.codex]\nrunner = "codex"\nmodel = "gpt-6.3-astra"\nskip_callers = ["codex"]\n',
@@ -901,9 +872,7 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
                 [sys.executable, BIN_SUMMON, "--config", str(only_codex), "--json", "review", "--dry-run", "--caller", "codex", "check"],
                 capture_output=True, text=True, env=_clean_env(SUMMON_STATE_DIR=tmp), check=True,
             )
-            got_fb = json.loads(fb.stdout)
-            self.assertEqual(got_fb["advisors"], ["codex"])
-            self.assertTrue(got_fb["self_fallback"])
+            self.assertEqual(json.loads(fb.stdout)["advisors"], ["codex"])
             self.assertIn("all candidate advisors excluded caller=codex", fb.stderr)
 
     def test_example_config_spells_out_the_built_in_defaults(self) -> None:
@@ -1138,45 +1107,43 @@ class FailureCollectionTests(unittest.TestCase):
             errors = json.loads(subprocess.check_output([*cmd, "--errors", "-n", "1"], env=env))
             self.assertEqual([r["advice_id"] for r in errors], ["2"])
             stats = json.loads(subprocess.check_output([*cmd, "--stats"], env=env))
+            # Backward-compatible dict[advisor_id, ...] top-level schema with additive useful/noise/breakdown.
             self.assertEqual(
-                stats,
-                [
-                    {
-                        "route": "critic",
-                        "advisor": "codex-astra",
-                        "model": "gpt-6.3-astra",
-                        "effort": "xhigh",
-                        "ok": 3,
-                        "error": 1,
-                        "timeout": 1,
-                        "median_ms": 301,
-                        "useful": 1,
-                        "noise": 1,
-                        "unrated": 1,
-                        "useful_rate": 0.5,
-                    },
-                    {
-                        "route": "oracle",
-                        "advisor": "opus",
-                        "model": "opus",
-                        "effort": "high",
-                        "ok": 1,
-                        "error": 0,
-                        "timeout": 0,
-                        "median_ms": 400,
-                        "useful": 0,
-                        "noise": 0,
-                        "unrated": 1,
-                        "useful_rate": None,
-                    },
-                ],
+                stats["codex-astra"],
+                {
+                    "ok": 3,
+                    "error": 1,
+                    "timeout": 1,
+                    "median_ms": 301,
+                    "useful": 1,
+                    "noise": 1,
+                    "unrated": 1,
+                    "useful_rate": 0.5,
+                    "breakdown": [
+                        {
+                            "route": "critic",
+                            "model": "gpt-6.3-astra",
+                            "effort": "xhigh",
+                            "ok": 3,
+                            "error": 1,
+                            "timeout": 1,
+                            "median_ms": 301,
+                            "useful": 1,
+                            "noise": 1,
+                            "unrated": 1,
+                            "useful_rate": 0.5,
+                        }
+                    ],
+                },
             )
-            self.assertIs(type(stats[0]["median_ms"]), int)
+            self.assertEqual(stats["opus"]["ok"], 1)
+            self.assertIsNone(stats["opus"]["useful_rate"])
+            self.assertIs(type(stats["codex-astra"]["median_ms"]), int)
 
-            # Text output renders route/advisor/model/effort and formatted useful%.
+            # Text output renders advisor summary, indented route/model@effort breakdown, and useful%.
             table = subprocess.check_output([sys.executable, BIN_SUMMON, "log", "--stats"], env=env, text=True)
             self.assertIn("useful%", table)
-            self.assertIn("gpt-6.3-astra", table)
+            self.assertIn("gpt-6.3-astra@xhigh", table)
             self.assertIn("50%", table)
 
     def test_consult_records_effective_effort_in_ledger(self) -> None:

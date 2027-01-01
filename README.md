@@ -51,14 +51,13 @@ summon doctor
 
 | Role | Example | Result |
 | --- | --- | --- |
-| `oracle` | `/summon Check DESIGN.md for failure modes` | Upfront architecture and design critique (`opus` → `neon` → `codex-astra`). |
-| `review` | `/summon Review my diff before commit` | Single-advisor cross-family diff check (`neon` `xhigh` → `codex-astra` → `opus`). |
-| `critic` | `/summon Run critic on DESIGN.md` | Two distinct providers review in parallel at `xhigh` and cite `path:line`. |
-| `debug` | `/summon Stuck on this retry race` | Deep root-cause escalation (`fable` → `codex-astra` → `neon`). |
-| `frontend` | `/summon Check the responsive layout` | Web UI, CSS, and accessibility critique (`opus` → `codex-astra` → `carbon`). |
-| `prose` | `/summon Polish README.md` | Tightens structure and wording (`carbon` → `opus` → `codex-astra`). |
-| `computer-use` | `/summon Check AppleScript focus races` | Desktop/browser automation review (`opus` → `codex-astra` → `neon` → `codex`). |
-| `quick` | `/summon Quick sanity check on this helper` | Fast `medium`-effort check (`sonnet` → `codex` → `neon`). |
+| `oracle` | `/summon Check DESIGN.md for failure modes` | One reasoning model challenges your plan or debugging loop. |
+| `review` | `/summon Review my diff before commit` | Single cross-family advisor checks a diff for regressions. |
+| `critic` | `/summon Run critic on DESIGN.md` | Two distinct providers review in parallel and cite `path:line`. |
+| `prose` | `/summon Polish README.md` | Tightens structure and wording. |
+| `computer-use` | `/summon Check AppleScript focus races` | Checks GUI/browser focus races, scaling, and selectors. |
+
+Run `summon routes` (or see `config.example.toml`) for the full advisor roster and fallback chains.
 
 ## What the Advisor Sees
 
@@ -81,7 +80,7 @@ summon keeps an append-only ledger so you can see where reviews helped and where
 
 - Each consultation row stores the question, one advisor's answer, and the checked-out `head_sha` when available.
 - `summon log --errors` shows failed and timed-out calls with their recorded error messages.
-- `summon log --stats` shows counts, median successful duration, and `useful`/`noise` rates broken down by `(route, advisor, model, effort)`.
+- `summon log --stats` shows counts, median successful duration, and `useful`/`noise` rates by advisor (with `(route, model, effort)` breakdown).
 - `summon rate <advice_id> useful|noise` marks whether advice changed what was done.
 - `summon miss "<what happened>"` records a review that should have happened.
 - `summon log --failures` lists noise-rated advice and recorded misses.
@@ -102,7 +101,6 @@ skip_models = ["*opus*"]          # never self-advise when --model-hint matches
 name = "critic"
 advisors = ["codex-astra", "neon", "opus"]
 fanout = 2                        # parallel two-provider panel (distinct runners)
-effort = "xhigh"                  # route-level effort override (--effort still wins)
 ```
 
 ## Limitations

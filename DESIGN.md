@@ -4,7 +4,7 @@
 
 Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `/advisor` (`advisor_20260301`) pairs a cheap executor (Haiku/Sonnet) with a stronger model from the same vendor (Opus) via a zero-argument server-side tool. That design solves vertical cost scaling inside one API provider, but misses three requirements when an operator already runs multiple frontier agent CLIs (`claude`, `codex`, `agy`):
 
-1. **Cross-family second opinions**: A reviewer from the same model family shares the executor's blind spots. An operator wants the reviewer chosen from another family, by task: `opus` on design & frontend, `neon` on pre-commit code review, `fable` on deep debugging, `codex-astra` on adversarial panels, `carbon` on prose.
+1. **Cross-family second opinions**: A reviewer from the same model family shares the executor's blind spots. An operator wants the reviewer chosen from another family, by task: `opus` on design, `neon` on pre-commit code review, `codex-astra` on adversarial panels, `carbon` on prose.
 2. **Repository-grounded verification**: Anthropic's server-side advisor has zero tools and sees only files the executor chose to read. Unread callers, config files, and runbooks remain invisible to both models.
 3. **Audit trail**: Recording each consultation (question, advisor response, `head_sha`) plus explicit ratings and misses lets the operator inspect where advice helped or missed.
 
@@ -22,7 +22,7 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
   - *Delegated edits*: Handing work to another agent belongs to the agent's own subagents or an orchestrator. `summon` only reviews.
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
   - Code implements topic/target routing, bundle framing, sandboxed subprocess execution, doctor checks, and the append-only ledger.
-  - Routes (`oracle`, `review`, `critic`, `debug`, `frontend`, `prose`, `computer-use`, `quick`), aliases, effort overrides, and advisor profiles live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`).
+  - Routes (`oracle`, `review`, `critic`, `prose`, `computer-use`), aliases, and advisor profiles live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`).
 - **Single writer (`single writer`)**:
   - Only the caller mutates the workspace; every advisor runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`command` denied). No adapter accepts a write mode.
   - The main thread appends each result to `events.jsonl` once. With `--stream` it records each answer before printing it, even while other advisors run.

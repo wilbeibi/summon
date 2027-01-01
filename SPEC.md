@@ -15,7 +15,7 @@
 
 ## 2. Configuration Schema (`$SUMMON_CONFIG_DIR/config.toml`)
 
-`config.example.toml` is the schema, spelled out with the built-in defaults; it must match `DEFAULT_CONFIG_TOML` in `summon/config.py` (a test enforces this). The defaults define 8 roles matched by `--topic` or alias, each with a multi-provider fallback chain: `oracle` (`opus` → `neon` → `codex-astra`), `review` (`neon` → `codex-astra` → `opus`), `critic` (`codex-astra` + `neon` / `opus`, `fanout = 2`, `effort = "xhigh"`), `debug` (`fable` → `codex-astra` → `neon`), `frontend` (`opus` → `codex-astra` → `carbon`), `prose` (`carbon` → `opus` → `codex-astra`), `computer-use` (`opus` → `codex-astra` → `neon` → `codex`), and `quick` (`sonnet` → `codex` → `neon`, `effort = "medium"`). Routes may set optional `effort` (overriding advisor effort) and `distinct_runners` (default `true`; prefer distinct providers when `fanout > 1`).
+`config.example.toml` is the schema, spelled out with the built-in defaults; it must match `DEFAULT_CONFIG_TOML` in `summon/config.py` (a test enforces this). The defaults define 5 roles matched by `--topic` or alias (`oracle`, `review`, `critic`, `prose`, `computer-use`), each with a multi-provider fallback chain; run `summon routes` or read `config.example.toml` for the current advisor roster and chains.
 
 The loader ignores keys it does not know. Keys from older versions (`[stop_hook]`, `[approval]`, `[budget]`, `[classifier]`, `[stop_gate]`, `max_calls_per_5h`, `run_access`, and route `callers`, `tools`, `paths`, `keywords`) load without error and have no effect.
 
@@ -24,9 +24,9 @@ The loader ignores keys it does not know. Keys from older versions (`[stop_hook]
 ## 3. Routing
 
 1. **Explicit target(s) (`--to a[,b,...]`)**: comma-separated or repeated `--to` selects an ordered advisor set (e.g., `--to opus,codex-astra`). Explicit targets bypass `skip_callers`/`skip_models`. Two targets with the same `runner:model` count once.
-2. **Topic (`--topic <route or alias>`)**: `resolve_route` walks `route.advisors`, then `defaults.advisors`. It skips entries whose `skip_callers` or `skip_models` match the caller (using `--model-hint` or env model variables for `skip_models`). When `fanout > 1` and `distinct_runners` is `true` (default), it first selects distinct `runner` providers, falling back to additional distinct `runner:model` pairs only if fewer than `fanout` distinct providers are eligible. If every candidate is self-excluded, it falls back to `route.advisors[0]` and warns on stderr.
+2. **Topic (`--topic <route or alias>`)**: `resolve_route` walks `route.advisors`, then `defaults.advisors`. It skips entries whose `skip_callers` or `skip_models` match the caller (using `--model-hint`, `ANTHROPIC_MODEL`, or `SUMMON_CALLER_MODEL`). When `fanout > 1`, it selects distinct `runner` providers first, falling back to additional distinct `runner:model` pairs only if fewer than `fanout` distinct providers are eligible. If every candidate is self-excluded, it falls back to `route.advisors[0]` and warns on stderr.
 3. **Neither**: the first eligible advisor from `defaults.advisors`, fanout 1.
-4. **Effort precedence**: `--effort` > `route.effort` > `advisor.effort`.
+4. **Effort**: `--effort` overrides `advisor.effort`.
 
 An unknown topic, advisor, or effort exits `2` with suggestions or valid choices.
 
@@ -51,7 +51,7 @@ Rows written by older versions (`proposal`, `decision`, `gate`, and older `consu
 
 Each list is sorted newest first and capped by `--limit` (default 20).
 
-`log --stats` groups consult rows by `(route, advisor, model, effort)` and counts `ok`, `error` (including interrupted calls), and `timeout`. Only successful calls count toward `useful`, `noise`, `unrated`, `useful_rate`, and `median_ms`. Each `advice_id`'s newest rating from the full log wins even with `--limit`. Missing durations or unrated buckets report `null` in JSON (`-` in text).
+`log --stats` counts `ok`, `error` (including interrupted calls), and `timeout` by advisor, with an additive `(route, model, effort)` `breakdown` list per advisor. Only successful calls count toward `useful`, `noise`, `unrated`, `useful_rate`, and `median_ms`. Each `advice_id`'s newest rating from the full log wins even with `--limit`. Missing durations or unrated buckets report `null` in JSON (`-` in text).
 
 ---
 
@@ -90,7 +90,7 @@ summon routes [--json|--plain]              List configured task routes, fanout,
 summon doctor [--json]                      Verify auth modes, binaries, models, and config; report agy quota and commits behind upstream
 summon log [--limit N] [--json]             Inspect consultations, ratings, and misses
 summon log --errors [--limit N] [--json]    Show the last N consult errors and timeouts (default 20)
-summon log --stats [--limit N] [--json]     Group the last N calls by (route, advisor, model, effort) with useful/noise rates
+summon log --stats [--limit N] [--json]     Group the last N calls by advisor with useful/noise rates and (route, model, effort) breakdown
 summon log --failures [--limit N] [--json]  Report noise-rated advice and recorded misses
 summon rate <advice_id> <useful|noise>      Record whether advice changed what was done
 summon miss "<note>"                        Record a consultation that should have happened
@@ -99,7 +99,7 @@ summon miss "<note>"                        Record a consultation that should ha
 Global flags (`-c/--config`, `--json`, `--plain`, `-q/--quiet`, `-d/--debug`) work before or after the subcommand. `summon hook ...` remains a fail-open no-op stub (`exit 0`, printing `{"decision": "allow"}` for `agy`) so existing Stop-hook registrations do not block turns before they are removed.
 
 Key flags on `review`:
-- `--topic <name>`: Route by role name or alias (`oracle`, `review`, `critic`, `debug`, `frontend`, `prose`, `computer-use`, `quick`; aliases such as `plan`, `diff`, `adversarial`, `stuck`, `ui`).
+- `--topic <name>`: Route by role name or alias (`oracle`, `review`, `critic`, `prose`, `computer-use`; run `summon routes` for aliases).
 - `--to <a[,b]>`: Target one or more advisors.
 - `--effort <level>`: Override reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`) for all selected advisors.
 - `--plan <path>`: Review a plan, diff, or other text file in low-cost single-pass mode.

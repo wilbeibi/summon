@@ -28,14 +28,6 @@ class DoctorCheck:
         return {"check": self.check, "ok": self.ok, "detail": self.detail, "fix": self.fix}
 
 
-def _first_env(*names: str) -> str:
-    for name in names:
-        val = os.environ.get(name, "").strip()
-        if val:
-            return val
-    return ""
-
-
 def child_env(*, strip_anthropic_key: bool = False) -> dict[str, str]:
     env = dict(os.environ)
     env["ADVISE_DEPTH"] = "1"
@@ -179,7 +171,7 @@ class ClaudeAdapter(HarnessAdapter):
             return CallerIdentity(
                 caller="claude",
                 session_id=os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip(),
-                caller_model=_first_env("CLAUDE_MODEL", "ANTHROPIC_MODEL", "SUMMON_CALLER_MODEL"),
+                caller_model=os.environ.get("ANTHROPIC_MODEL", "").strip(),
                 cwd=cwd,
             )
         return None
@@ -251,12 +243,7 @@ class CodexAdapter(HarnessAdapter):
         codex_tid = os.environ.get("CODEX_THREAD_ID", "").strip()
         if not codex_tid:
             return None
-        return CallerIdentity(
-            caller="codex",
-            session_id=codex_tid,
-            caller_model=_first_env("CODEX_MODEL", "OPENAI_MODEL", "SUMMON_CALLER_MODEL"),
-            cwd=cwd,
-        )
+        return CallerIdentity(caller="codex", session_id=codex_tid, cwd=cwd)
 
 
 class AgyAdapter(HarnessAdapter):
@@ -350,12 +337,7 @@ class AgyAdapter(HarnessAdapter):
         agy_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
         if not agy_cid:
             return None
-        return CallerIdentity(
-            caller="agy",
-            session_id=agy_cid,
-            caller_model=_first_env("ANTIGRAVITY_MODEL", "AGY_MODEL", "GEMINI_MODEL", "SUMMON_CALLER_MODEL"),
-            cwd=cwd,
-        )
+        return CallerIdentity(caller="agy", session_id=agy_cid, cwd=cwd)
 
 
 ADAPTERS: dict[str, HarnessAdapter] = {
@@ -375,8 +357,16 @@ def get_adapter(name: str) -> HarnessAdapter:
 
 def detect_caller_from_env(cwd_override: str = "") -> CallerIdentity:
     cwd = os.path.abspath(os.path.expanduser(cwd_override)) if cwd_override else os.getcwd()
+    fallback_model = os.environ.get("SUMMON_CALLER_MODEL", "").strip()
     for name in ("agy", "codex", "claude"):
         detected = ADAPTERS[name].detect_caller(cwd)
         if detected is not None:
+            if not detected.caller_model and fallback_model:
+                return CallerIdentity(
+                    caller=detected.caller,
+                    session_id=detected.session_id,
+                    caller_model=fallback_model,
+                    cwd=detected.cwd,
+                )
             return detected
-    return CallerIdentity(caller="human", caller_model=_first_env("SUMMON_CALLER_MODEL"), cwd=cwd)
+    return CallerIdentity(caller="human", caller_model=fallback_model, cwd=cwd)
