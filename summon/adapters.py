@@ -76,6 +76,10 @@ class HarnessAdapter:
         """Confirm configured model names exist, for CLIs that can list them; None means no list to check."""
         return None
 
+    def contract_prefix(self, *, head_sha: str = "", no_tools: bool = False) -> str:
+        """Optional runner-specific note prepended to this advisor's contract only."""
+        return ""
+
     def build_command(
         self,
         advisor: AdvisorSpec,
@@ -292,6 +296,15 @@ class AgyAdapter(HarnessAdapter):
                 fix="Pick a model from `agy models` and update config.toml.",
             )
         return DoctorCheck("agy_models", True, f"agy offers {', '.join(sorted(models))}")
+
+    def contract_prefix(self, *, head_sha: str = "", no_tools: bool = False) -> str:
+        if no_tools:
+            return ""
+        return (
+            f"Git HEAD at review start: {head_sha or 'unavailable'}. "
+            "Commands are disabled. Do not open .git. "
+            "Read working tree files and report any missing diff or history under NOT_CHECKED.\n"
+        )
 
     def build_command(
         self,

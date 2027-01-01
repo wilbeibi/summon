@@ -57,7 +57,7 @@ summon doctor
 
 ## What the Advisor Sees
 
-`summon` sends only your question and the optional `--plan` file. It never reads your session transcript or sends `git status`.
+Each review includes your question and the optional `--plan` file. When Antigravity can read the repository, it also receives the starting Git commit ID. It never reads your session transcript or sends `git status`.
 
 The advisor can still read files in the workspace (`--cwd`, default: the current directory) unless you pass `--plan` or `--no-tools`. Claude and Antigravity advisors cannot run commands, so pass committed changes as a file:
 
@@ -68,11 +68,15 @@ summon review --plan /tmp/change.diff --with-tools "Which callers does this chan
 
 `summon` sends the whole file or nothing. When the prompt is over 800,000 bytes (120,000 for Antigravity advisors), it stops before calling anyone and asks you to split the file. `--dry-run` prints the resolved route, contract, and exact bundle without calling an advisor.
 
+For a slow panel, use `summon review --stream --topic critic "Check the rollback path"`. Each answer appears and goes into the local log as soon as it finishes. After two minutes without a result, stderr lists the advisors still running. Use `--timeout 900` to allow up to 15 minutes per advisor. The reminder never restarts a review.
+
 ## Audit Trail & Ratings
 
 summon keeps an append-only ledger so you can see where reviews helped and where one was missing:
 
-- Each consultation row stores the question, every advisor's answer, and the checked-out `head_sha`.
+- Each consultation row stores the question, one advisor's answer, and the checked-out `head_sha` when available.
+- `summon log --errors` shows failed and timed-out calls with their recorded error messages.
+- `summon log --stats` shows counts by advisor, median time for successful calls, and how many successful calls still lack a rating.
 - `summon rate <advice_id> useful|noise` marks whether advice changed what was done.
 - `summon miss "<what happened>"` records a review that should have happened.
 - `summon log --failures` lists noise-rated advice and recorded misses.

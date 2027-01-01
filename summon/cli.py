@@ -15,8 +15,8 @@ from . import __version__
 from .adapters import ADAPTERS, RUNNER_ORDER, DoctorCheck, detect_caller_from_env
 from .bundle import CallerIdentity
 from .config import Config, ConfigError, config_dir, load_config
-from .engine import ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation, outcome_label
-from .ledger import Ledger, collect_failures
+from .engine import AdvisorResult, ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation, outcome_label
+from .ledger import Ledger, advisor_stats, collect_failures
 from .router import RouteDecision, RoutingContext, RoutingError, parse_target_list, resolve_route
 
 
@@ -60,6 +60,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_review.add_argument("--cwd", default="", help="Workspace directory to inspect (default: current directory)")
     p_review.add_argument("--no-tools", action="store_true", help="Disable advisor repo tools (single-pass review)")
     p_review.add_argument("--with-tools", action="store_true", help="Keep read-only repo tools enabled when --plan is passed")
+    p_review.add_argument("--stream", action="store_true", help="Print and log each completed advisor immediately (text only)")
     p_review.add_argument("--timeout", type=int, default=0, help="Override advisor timeout in seconds")
     p_review.add_argument("--dry-run", action="store_true", help="Print resolved route, contract, and bundle without calling an advisor")
     p_review.add_argument("-f", "--force", action="store_true", help="Run even when ADVISE_DEPTH marks a nested call")
@@ -68,8 +69,11 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", parents=[sub_globals], help="Verify subscription auth modes, CLI binaries, models, and config")
 
     p_log = sub.add_parser("log", parents=[sub_globals], help="Inspect consultations, ratings, and misses")
-    p_log.add_argument("-n", "--limit", type=int, default=20, help="Number of recent events (or failures per section) to show (default: 20)")
-    p_log.add_argument("--failures", action="store_true", help="Report noise-rated advice and recorded misses")
+    p_log.add_argument("-n", "--limit", type=int, help="Recent entries to show (default: 20, all calls for --stats)")
+    view = p_log.add_mutually_exclusive_group()
+    view.add_argument("--errors", action="store_true", help="List runner errors and timeouts")
+    view.add_argument("--stats", action="store_true", help="Show counts and median successful duration by advisor")
+    view.add_argument("--failures", action="store_true", help="Report noise-rated advice and recorded misses")
 
     p_rate = sub.add_parser("rate", parents=[sub_globals], help="Record whether advice changed what was done")
     p_rate.add_argument("advice_id", help="Consultation ID from `summon log` (e.g. adv_...)")
@@ -114,6 +118,23 @@ def _resolve_identity(ns: argparse.Namespace) -> CallerIdentity:
     )
 
 
+def _print_hint(r: AdvisorResult) -> None:
+    if r.status == "ok":
+        return
+    error = r.error_message.lower()
+    if r.status == "timeout":
+        hint = "Narrow the review or allow more time with --timeout SECONDS."
+    elif error.startswith("stopped by "):
+        return
+    elif "read_file" in error and ("denied" in error or "permission" in error):
+        hint = "Supply the missing diff or files with --plan PATH for a review without tools."
+    elif any(word in error for word in ("429", "resource_exhausted", "rate limit", "usage limit")):
+        hint = "Wait for the provider's retry window before requesting another review."
+    else:
+        hint = "Run 'summon doctor' to check auth, binaries, and models."
+    _eprint(f"[summon] {r.advisor_id}: {hint}")
+
+
 def _print_panel_result(panel: PanelResult, decision: RouteDecision, ns: argparse.Namespace) -> int:
     all_failed = panel.status == "error"
     if ns.json:
@@ -146,9 +167,15 @@ def _print_panel_result(panel: PanelResult, decision: RouteDecision, ns: argpars
         )
         return 1 if all_failed else 0
 
+    if not ns.stream:
+        if all_failed:
+            _eprint(f"summon error: {panel.formatted_output}")
+        else:
+            print(panel.formatted_output)
+        if not ns.quiet:
+            for r in panel.results:
+                _print_hint(r)
     if all_failed:
-        hint = "" if panel.stop_signal or all(r.status == "timeout" for r in panel.results) else " Run `summon doctor` to check CLI auth."
-        _eprint(f"summon error: {panel.formatted_output}.{hint}", quiet=False)
         return 1
 
     if not ns.plain:
@@ -158,7 +185,6 @@ def _print_panel_result(panel: PanelResult, decision: RouteDecision, ns: argpars
             f"[summon] panel={panel.panel_id} ids={ids} status={panel.status} ({outcomes}; {panel.duration_ms} ms)",
             quiet=ns.quiet,
         )
-    print(panel.formatted_output)
     return 0
 
 
@@ -211,6 +237,8 @@ def _cmd_routes(ns: argparse.Namespace, config: Config) -> int:
 
 
 def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
+    if ns.stream and ns.json:
+        raise ConfigError("--stream and --json cannot be combined")
     depth = os.environ.get("ADVISE_DEPTH", "").strip()
     if depth and depth != "0" and not ns.force:
         _eprint("summon: skipped recursive call because ADVISE_DEPTH is set (pass --force to override).", ns.quiet)
@@ -249,34 +277,42 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
     )
 
     if ns.dry_run:
-        bundle, contract = build_bundle_and_contract(req)
+        bundle, base_contract, contracts = build_bundle_and_contract(req)
+        unique_contracts = set(contracts.values())
+        display_contract = next(iter(unique_contracts)) if len(unique_contracts) == 1 else base_contract
+        advisor_notes = {
+            aid: c.removesuffix(base_contract).strip()
+            for aid, c in contracts.items()
+            if c != display_contract and c.endswith(base_contract)
+        }
         if ns.json:
-            print(
-                json.dumps(
-                    {
-                        "caller": identity.caller,
-                        "caller_model": identity.caller_model,
-                        "session_id": identity.session_id,
-                        "route": decision.route_name,
-                        "matched_by": decision.matched_by,
-                        "advisors": list(decision.advisor_ids),
-                        "skipped": list(decision.skipped),
-                        "no_tools": no_tools,
-                        "cwd": identity.cwd,
-                        "contract": contract,
-                        "bundle": bundle,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+            payload: dict[str, Any] = {
+                "caller": identity.caller,
+                "caller_model": identity.caller_model,
+                "session_id": identity.session_id,
+                "route": decision.route_name,
+                "matched_by": decision.matched_by,
+                "advisors": list(decision.advisor_ids),
+                "skipped": list(decision.skipped),
+                "no_tools": no_tools,
+                "cwd": identity.cwd,
+                "contract": display_contract,
+                "bundle": bundle,
+            }
+            if advisor_notes:
+                payload["advisor_notes"] = advisor_notes
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             mode = "no-tools" if no_tools else "repo-readonly"
             print(
                 f"# Route: {decision.route_name} ({decision.matched_by}) -> {','.join(decision.advisor_ids)} [{mode}]\n"
                 f"# Caller: {identity.caller}; cwd: {identity.cwd}\n"
             )
-            print(contract)
+            for aid, note in advisor_notes.items():
+                print(f"# Advisor note ({aid}): {note}")
+            if advisor_notes:
+                print()
+            print(display_contract)
             print()
             print(bundle)
         return 0
@@ -287,7 +323,20 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
         f"[summon] route={decision.route_name} ({decision.matched_by}) -> [{adv_labels}] mode={mode_tag} cwd={identity.cwd}",
         quiet=ns.quiet,
     )
-    panel = execute_consultation(ledger, req)
+
+    def stream(r: AdvisorResult) -> None:
+        text = r.raw_output if r.status == "ok" else r.error_message
+        print(f"=== {r.advisor_id} ({r.advice_id}, {r.status}, {r.duration_ms} ms) ===\n{text}", flush=True)
+        if not ns.quiet:
+            _print_hint(r)
+
+    def waiting(names: str) -> None:
+        _eprint(f"[summon] still waiting for {names}", ns.quiet)
+
+    if ns.stream:
+        panel = execute_consultation(ledger, req, on_result=stream, on_wait=waiting)
+    else:
+        panel = execute_consultation(ledger, req)
     code = _print_panel_result(panel, decision, ns)
     return 128 + panel.stop_signal if panel.stop_signal else code
 
@@ -378,15 +427,31 @@ def _print_failures(report: dict[str, list[dict[str, Any]]]) -> None:
 
 def _cmd_log(ns: argparse.Namespace, ledger: Ledger) -> int:
     rows = ledger.read_events(limit=0)
+    if ns.stats:
+        stats = advisor_stats(rows, limit=ns.limit or 0)
+        if ns.json:
+            print(json.dumps(stats, indent=2))
+        else:
+            print(f"{'advisor':<16} {'ok':>6} {'error':>6} {'timeout':>8} {'median_ms':>12} {'unrated':>8}")
+            for advisor, counts in sorted(stats.items()):
+                duration = counts["median_ms"]
+                print(
+                    f"{advisor:<16} {counts['ok']:>6} {counts['error']:>6} {counts['timeout']:>8} "
+                    f"{duration if duration is not None else '-':>12} {counts['unrated']:>8}"
+                )
+        return 0
+    limit = 20 if ns.limit is None else ns.limit
     if ns.failures:
-        report = collect_failures(rows, limit=ns.limit)
+        report = collect_failures(rows, limit=limit)
         if ns.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             _print_failures(report)
         return 0
     rows = [r for r in rows if r.get("kind") != "gate"]
-    rows = rows[-ns.limit:] if ns.limit > 0 else rows
+    if ns.errors:
+        rows = [r for r in rows if r.get("kind") == "consult" and r.get("status") in ("error", "timeout")]
+    rows = rows[-limit:] if limit > 0 else rows
     if ns.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
@@ -397,7 +462,8 @@ def _cmd_log(ns: argparse.Namespace, ledger: Ledger) -> int:
         kind = r.get("kind")
         at = r.get("at", "")
         if kind == "consult":
-            err = f" err={r['error_message'][:60]}" if r.get("error_message") else ""
+            message = r.get("error_message") or ""
+            err = f" err={message if ns.errors else message[:60]}" if message else ""
             print(
                 f"{at}  consult  {r.get('advice_id','')}  "
                 f"{r.get('caller','?')}->{r.get('advisor','?')} [{r.get('route','?')}]  "

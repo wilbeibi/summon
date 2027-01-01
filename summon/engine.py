@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Iterator
+from typing import Callable, Generator
 
 from .adapters import get_adapter
 from .bundle import CallerIdentity, assemble_bundle, build_advisor_contract
@@ -28,6 +28,7 @@ _VERDICT_RE = re.compile(
 )
 
 STOP_POLL_S = 0.2
+PROGRESS_INTERVAL_S = 120
 _stop_signal: signal.Signals | None = None  # written only by the handler in _stop_on_signal
 
 
@@ -90,7 +91,7 @@ def _kill_process_group(proc: subprocess.Popen[str], grace_s: float = 1.0) -> No
 
 
 @contextmanager
-def _stop_on_signal() -> Iterator[None]:
+def _stop_on_signal() -> Generator[None, None, None]:
     """Turn SIGINT, SIGTERM, and SIGHUP into a stop request, so results are recorded before summon exits.
 
     The handler only sets a flag. Each call to run_bounded_process sees it and kills the process it started.
@@ -105,15 +106,16 @@ def _stop_on_signal() -> Iterator[None]:
         global _stop_signal
         _stop_signal = signal.Signals(signum)
 
-    previous: dict[signal.Signals, object] = {}
+    previous = {}
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(sig) is not signal.SIG_IGN:  # keep what nohup or a background shell job ignores
             previous[sig] = signal.signal(sig, _request_stop)
     try:
         yield
     finally:
+        _stop_signal = None
         for sig, old in previous.items():
-            signal.signal(sig, old)  # type: ignore[arg-type]
+            signal.signal(sig, old)
 
 
 def run_bounded_process(
@@ -311,51 +313,74 @@ def format_panel_output(
     )
 
 
-def run_panel(
-    advisors: tuple[AdvisorSpec, ...],
-    contract: str,
+def _run_advisors(
+    req: ConsultRequest,
+    contracts: dict[str, str],
     bundle: str,
-    cwd: str,
-    *,
-    no_tools: bool = False,
-    timeout_override: int = 0,
-    panel_id: str | None = None,
-) -> PanelResult:
-    pid = panel_id or new_id("pan")
-    t0 = time.monotonic()
+    on_wait: Callable[[str], None] | None,
+) -> Generator[tuple[int, AdvisorSpec, AdvisorResult], None, None]:
+    advisors = req.decision.advisors
 
-    def _call_one(spec: AdvisorSpec) -> tuple[AdvisorSpec, AdvisorResult]:
-        t_sec = timeout_override if timeout_override > 0 else spec.timeout_seconds
-        res = run_advisor(spec, contract, bundle, cwd, t_sec, no_tools=no_tools)
-        return spec, res
+    def _call_one(idx: int, spec: AdvisorSpec) -> tuple[int, AdvisorSpec, AdvisorResult]:
+        timeout = req.timeout_override if req.timeout_override > 0 else spec.timeout_seconds
+        return idx, spec, run_advisor(
+            spec, contracts[spec.advisor_id], bundle, req.identity.cwd, timeout, no_tools=req.no_tools
+        )
 
-    if len(advisors) == 1:
-        pairs = [_call_one(advisors[0])]
-    else:
-        with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
-            pairs = list(pool.map(_call_one, advisors))
+    if len(advisors) == 1 and on_wait is None:
+        yield _call_one(0, advisors[0])
+        return
 
-    return format_panel_output(pairs, int((time.monotonic() - t0) * 1000), panel_id=pid)
+    with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
+        pending = {pool.submit(_call_one, idx, spec): spec.advisor_id for idx, spec in enumerate(advisors)}
+        try:
+            while pending:
+                done, _ = wait(
+                    pending,
+                    timeout=PROGRESS_INTERVAL_S if on_wait is not None else None,
+                    return_when=FIRST_COMPLETED,
+                )
+                if not done and on_wait is not None:
+                    on_wait(", ".join(pending.values()))
+                for future in done:
+                    del pending[future]
+                    yield future.result()
+        finally:
+            if pending:
+                global _stop_signal
+                if _stop_signal is None:
+                    _stop_signal = signal.SIGTERM
 
 
-def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
+def build_bundle_and_contract(req: ConsultRequest, head_sha: str | None = None) -> tuple[str, str, dict[str, str]]:
     plan_file = Path(req.plan_path).expanduser() if req.plan_path else None
     if plan_file and not plan_file.is_file():
         raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
     bundle = assemble_bundle(req.identity, question=req.question, plan_path=plan_file)
-    contract = build_advisor_contract(req.decision.focus, no_tools=req.no_tools)
-    _require_prompt_fits(req, len(f"{contract}\n\n{bundle}".encode("utf-8")))
-    return bundle, contract
+    base_contract = build_advisor_contract(req.decision.focus, no_tools=req.no_tools)
+    head = _git_head(req.identity.cwd) if head_sha is None else head_sha
+    contracts = {
+        spec.advisor_id: f"{get_adapter(spec.runner).contract_prefix(head_sha=head, no_tools=req.no_tools)}{base_contract}"
+        for spec in req.decision.advisors
+    }
+    _require_prompt_fits(req, bundle, contracts)
+    return bundle, base_contract, contracts
 
 
-def _require_prompt_fits(req: ConsultRequest, size: int) -> None:
+def _require_prompt_fits(req: ConsultRequest, bundle: str, contracts: dict[str, str]) -> None:
     """Refuse an oversized review before any advisor runs, so no verdict rests on part of the input."""
-    limits = {spec.advisor_id: get_adapter(spec.runner).max_prompt_bytes for spec in req.decision.advisors}
-    too_small = [f"{advisor_id} (limit {limit:,})" for advisor_id, limit in limits.items() if size > limit]
+    too_small: list[str] = []
+    oversized = 0
+    for spec in req.decision.advisors:
+        limit = get_adapter(spec.runner).max_prompt_bytes
+        size = len(f"{contracts[spec.advisor_id]}\n\n{bundle}".encode("utf-8"))
+        if size > limit:
+            oversized = max(oversized, size)
+            too_small.append(f"{spec.advisor_id} (limit {limit:,})")
     if too_small:
         source = f"with {req.plan_path}, the prompt" if req.plan_path else "the prompt"
         raise ConfigError(
-            f"{source} is {size:,} bytes, too large for {', '.join(too_small)}. Nothing was sent. "
+            f"{source} is {oversized:,} bytes, too large for {', '.join(too_small)}. Nothing was sent. "
             "Split the input, for example one diff per path, and review each part; "
             "or name advisors with a higher limit in --to."
         )
@@ -373,42 +398,60 @@ def _git_head(cwd: str) -> str:
     return proc.stdout.strip()
 
 
-def execute_consultation(ledger: Ledger, req: ConsultRequest) -> PanelResult:
+def execute_consultation(
+    ledger: Ledger,
+    req: ConsultRequest,
+    *,
+    on_result: Callable[[AdvisorResult], None] | None = None,
+    on_wait: Callable[[str], None] | None = None,
+) -> PanelResult:
     head_sha = _git_head(req.identity.cwd)  # before the call: a commit made during the review was not reviewed
-    bundle, contract = build_bundle_and_contract(req)
-    with _stop_on_signal():
-        panel = run_panel(
-            req.decision.advisors,
-            contract,
-            bundle,
-            req.identity.cwd,
+    bundle, _, contracts = build_bundle_and_contract(req, head_sha)
+    panel_id = new_id("pan")
+    advisors = req.decision.advisors
+
+    def record(spec: AdvisorSpec, res: AdvisorResult, status: str) -> None:
+        ledger.record_consult(
+            advice_id=res.advice_id,
+            panel_id=panel_id,
+            caller=req.identity.caller,
+            caller_model=req.identity.caller_model,
+            session_id=req.identity.session_id,
+            cwd=req.identity.cwd,
+            route=req.decision.route_name,
+            matched_by=req.decision.matched_by,
+            panel_size=len(advisors),
+            panel_status=status,
+            advisor=spec.advisor_id,
+            runner=spec.runner,
+            advisor_model=spec.model,
             no_tools=req.no_tools,
-            timeout_override=req.timeout_override,
+            plan_path=req.plan_path,
+            question=req.question,
+            status=res.status,
+            verdict=res.verdict,
+            output=res.raw_output,
+            duration_ms=res.duration_ms,
+            exit_code=res.exit_code,
+            error_message=res.error_message,
+            head_sha=head_sha,
         )
-        for spec, res in zip(req.decision.advisors, panel.results):
-            ledger.record_consult(
-                advice_id=res.advice_id,
-                panel_id=panel.panel_id,
-                caller=req.identity.caller,
-                caller_model=req.identity.caller_model,
-                session_id=req.identity.session_id,
-                cwd=req.identity.cwd,
-                route=req.decision.route_name,
-                matched_by=req.decision.matched_by,
-                panel_size=len(req.decision.advisors),
-                panel_status=panel.status,
-                advisor=spec.advisor_id,
-                runner=spec.runner,
-                advisor_model=spec.model,
-                no_tools=req.no_tools,
-                plan_path=req.plan_path,
-                question=req.question,
-                status=res.status,
-                verdict=res.verdict,
-                output=res.raw_output,
-                duration_ms=res.duration_ms,
-                exit_code=res.exit_code,
-                error_message=res.error_message,
-                head_sha=head_sha,
-            )
+        if on_result:
+            on_result(res)
+
+    with _stop_on_signal():
+        start = time.monotonic()
+        collected: list[tuple[int, AdvisorSpec, AdvisorResult]] = []
+        with closing(_run_advisors(req, contracts, bundle, on_wait)) as results:
+            for idx, spec, res in results:
+                collected.append((idx, spec, res))
+                if on_result and len(collected) < len(advisors):
+                    record(spec, res, "")
+
+        ordered = collected if on_result else sorted(collected, key=lambda item: item[0])
+        pairs = [(spec, res) for _, spec, res in ordered]
+        panel = format_panel_output(pairs, int((time.monotonic() - start) * 1000), panel_id)
+        unrecorded = pairs[-1:] if on_result else pairs
+        for spec, res in unrecorded:
+            record(spec, res, panel.status)
         return replace(panel, stop_signal=int(_stop_signal or 0))

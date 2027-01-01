@@ -19,8 +19,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from summon.adapters import get_adapter  # noqa: E402
+from summon.bundle import CallerIdentity  # noqa: E402
 from summon.config import DEFAULT_CONFIG_TOML, ConfigError, load_config, parse_config  # noqa: E402
-from summon.engine import run_advisor  # noqa: E402
+from summon.engine import ConsultRequest, execute_consultation, run_advisor  # noqa: E402
 from summon.ledger import Ledger  # noqa: E402
 from summon.router import RoutingContext, RoutingError, resolve_route  # noqa: E402
 
@@ -277,6 +278,112 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
 
 
 class ParallelPanelTests(unittest.TestCase):
+    def test_stream_delivers_and_records_fast_answer_before_slow_advisor_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = _clean_env(PATH=f"{tmp}:/usr/bin:/bin", SUMMON_STATE_DIR=tmp, SUMMON_CONFIG_DIR=tmp)
+            (root / "claude").write_text("#!/bin/sh\nwhile [ ! -f release ]; do sleep 0.05; done\necho slow\n")
+            (root / "agy").write_text("#!/bin/sh\necho fast\n")
+            for name in ("claude", "agy"):
+                (root / name).chmod(0o755)
+            cmd = [sys.executable, BIN_SUMMON, "review", "--stream", "--to", "fable,carbon", "--timeout", "5", "check"]
+            invalid = subprocess.run([*cmd, "--json"], env=env, cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertFalse((root / "events.jsonl").exists())
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=tmp) as proc:
+                assert proc.stdout
+                try:
+                    self.assertIn("carbon", proc.stdout.readline())
+                    self.assertEqual(proc.stdout.readline().strip(), "fast")
+                    self.assertIsNone(proc.poll())
+                    first = json.loads((root / "events.jsonl").read_text())
+                    self.assertEqual(first["advisor"], "carbon")
+                    self.assertNotIn("panel_status", first)
+                finally:
+                    (root / "release").touch()
+                rest, err = proc.communicate(timeout=8)
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertIn("slow", rest)
+                self.assertNotIn("fast", rest)
+            rows = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([r["advisor"] for r in rows], ["carbon", "fable"])
+            self.assertNotIn("panel_status", rows[0])
+            self.assertEqual(rows[-1]["panel_status"], "ok")
+
+    def test_streaming_callbacks_are_decoupled_and_stop_workers_on_error(self) -> None:
+        # Oracle: SPEC.md Section 5.3 (default order is configured order; streaming delivers fast results first)
+        # and DESIGN.md Invariant 4 (Python exceptions terminate active advisor process groups).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slow_pid = root / "slow.pid"
+            release = root / "release"
+            (root / "claude").write_text(
+                f"#!{sys.executable}\nimport os, pathlib, time\n"
+                f"pathlib.Path({str(slow_pid)!r}).write_text(str(os.getpid()))\n"
+                f"deadline = time.monotonic() + 15\n"
+                f"while not pathlib.Path({str(release)!r}).exists() and time.monotonic() < deadline:\n"
+                "    time.sleep(0.05)\n"
+                "print('slow')\n",
+                encoding="utf-8",
+            )
+            (root / "agy").write_text("#!/bin/sh\necho fast\n", encoding="utf-8")
+            for name in ("claude", "agy"):
+                (root / name).chmod(0o755)
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{tmp}:/usr/bin:/bin"
+            try:
+                cfg = load_config(None)
+                decision = resolve_route(cfg, RoutingContext(caller="human", explicit_to=("fable", "carbon")))
+                req = ConsultRequest(
+                    identity=CallerIdentity(caller="human", cwd=tmp),
+                    decision=decision,
+                    question="check",
+                    timeout_override=15,
+                )
+
+                # on_result without on_wait still streams carbon before fable is released.
+                seen: list[str] = []
+
+                def on_fast(res: object) -> None:
+                    advisor_id = getattr(res, "advisor_id")
+                    seen.append(advisor_id)
+                    if advisor_id == "carbon":
+                        release.touch()
+
+                execute_consultation(Ledger(root / "s1"), req, on_result=on_fast)
+                self.assertEqual(seen, ["carbon", "fable"])
+
+                # on_wait without on_result keeps configured order even when carbon finishes first.
+                release.unlink()
+
+                def release_soon(_: str) -> None:
+                    pass
+
+                (root / "claude").write_text("#!/bin/sh\nsleep 0.2\necho slow\n", encoding="utf-8")
+                panel = execute_consultation(Ledger(root / "s2"), req, on_wait=release_soon)
+                self.assertEqual([r.advisor_id for r in panel.results], ["fable", "carbon"])
+
+                # A callback exception stops the slow advisor instead of waiting out its timeout.
+                (root / "claude").write_text(
+                    f"#!{sys.executable}\nimport os, pathlib, time\n"
+                    f"pathlib.Path({str(slow_pid)!r}).write_text(str(os.getpid()))\n"
+                    "time.sleep(15)\n",
+                    encoding="utf-8",
+                )
+                slow_pid.unlink(missing_ok=True)
+                def fail_pipe(_: object) -> None:
+                    raise BrokenPipeError("closed")
+
+                t0 = time.monotonic()
+                with self.assertRaises(BrokenPipeError):
+                    execute_consultation(Ledger(root / "s3"), req, on_result=fail_pipe)
+                self.assertLess(time.monotonic() - t0, 4.0)
+                if slow_pid.exists():
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(slow_pid.read_text()), 0)
+            finally:
+                os.environ["PATH"] = old_path
+
     def test_parallel_panel_runs_concurrently_and_logs_question_and_advice(self) -> None:
         # Oracle: SPEC.md Section 5.3 (fanout-2 runs concurrently without a worst-verdict voting layer)
         # and Section 4 (each consult row keeps the question and the advisor's own text).
@@ -445,6 +552,19 @@ class ParallelPanelTests(unittest.TestCase):
                 SUMMON_CONFIG_DIR=str(tmp_path / "empty_cfg"),
                 SUMMON_STATE_DIR=str(tmp_path / "state"),
             )
+            preview = [sys.executable, BIN_SUMMON, "review", "--dry-run", "--to", "carbon", "--cwd", str(repo)]
+            self.assertIn(reviewed, subprocess.check_output([*preview, "check"], text=True, env=env))
+            self.assertNotIn(reviewed, subprocess.check_output([*preview, "--no-tools", "check"], text=True, env=env))
+            mixed = json.loads(
+                subprocess.check_output(
+                    [sys.executable, BIN_SUMMON, "review", "--dry-run", "--json", "--to", "fable,carbon", "--cwd", str(repo), "check"],
+                    text=True,
+                    env=env,
+                )
+            )
+            self.assertNotIn("Do not open .git", mixed["contract"])
+            self.assertIn(reviewed, mixed["advisor_notes"]["carbon"])
+            self.assertNotIn("fable", mixed["advisor_notes"])
             for cwd in (repo, plain):
                 proc = subprocess.run(
                     [sys.executable, BIN_SUMMON, "review", "--caller", "codex", "--to", "fable", "--cwd", str(cwd), "Check it"],
@@ -744,6 +864,7 @@ keywords = ["ablation"]
             )
             self.assertEqual(run.returncode, 1, run.stderr)
             self.assertIn("timed out", run.stderr)
+            self.assertIn("--timeout", run.stderr)
             self.assertNotIn("summon doctor", run.stderr)
 
     def test_a_failed_advisor_reports_the_end_of_its_error_output(self) -> None:
@@ -769,11 +890,35 @@ keywords = ["ablation"]
             )
             self.assertEqual(run.returncode, 1, run.stderr)
             self.assertIn("ERROR: usage limit reached", run.stderr)
+            self.assertIn("retry window", run.stderr)
+            self.assertNotIn("summon doctor", run.stderr)
             row = json.loads((tmp_path / "state" / "events.jsonl").read_text())
             self.assertIn("ERROR: usage limit reached", row["error_message"])
+            missing = subprocess.run(
+                [sys.executable, BIN_SUMMON, "review", "--to", "opus", "check"],
+                capture_output=True, text=True,
+                env=_clean_env(HOME=tmp, PATH="/usr/bin:/bin", SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=str(tmp_path / "state")),
+                cwd=tmp, stdin=subprocess.DEVNULL,
+            )
+            self.assertEqual(missing.returncode, 1, missing.stderr)
+            self.assertIn("summon doctor", missing.stderr)
 
 
 class FailureCollectionTests(unittest.TestCase):
+    def test_log_distinguishes_runner_errors_from_advice_quality(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _clean_env(SUMMON_STATE_DIR=tmp, SUMMON_CONFIG_DIR=tmp)
+            ledger = Ledger(Path(tmp))
+            for i, (status, ms) in enumerate((("error", 0), ("ok", 100), ("timeout", 200), ("ok", 301))):
+                ledger.append({"kind": "consult", "advisor": "a", "advice_id": str(i), "status": status, "duration_ms": ms})
+            ledger.record_rating("1", "noise")
+            cmd = [sys.executable, BIN_SUMMON, "log", "--json"]
+            errors = json.loads(subprocess.check_output([*cmd, "--errors", "-n", "1"], env=env))
+            self.assertEqual([r["advice_id"] for r in errors], ["2"])
+            stats = json.loads(subprocess.check_output([*cmd, "--stats"], env=env))
+            self.assertEqual(stats["a"], {"ok": 2, "error": 1, "timeout": 1, "median_ms": 200, "unrated": 1})
+            self.assertIs(type(stats["a"]["median_ms"]), int)
+
     def test_rate_and_miss_feed_the_failure_report(self) -> None:
         # Oracle: SPEC.md Section 4 (failure report = advice whose newest rating is noise + recorded misses;
         # historical rows from removed features stay readable and gate rows stay hidden).

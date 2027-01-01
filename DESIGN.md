@@ -16,7 +16,7 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
 
 - **Right layer (`right layer`)**:
   - *Execution*: Delegate advisor turns to installed subscription CLIs (`codex exec`, `claude -p`, `agy -p`) under their native read-only flags instead of re-implementing multi-provider tool loops over API keys.
-  - *Context*: Send only the question and optional `--plan` file. The advisor reads the repository itself with fresh eyes instead of inheriting the executor's session transcript or working-tree noise.
+  - *Context*: Send the question and optional `--plan` file. When `agy` has file access, its adapter includes the starting commit ID so it can avoid reading `.git`. The advisor reads the repository itself with fresh eyes instead of inheriting the executor's session transcript or working-tree noise.
   - *Whole input or none*: A prompt over an advisor's size limit is refused before any call. Cutting it, or telling the advisor to read the rest, is not reliable: `claude` was denied a file outside its workspace, and `codex` skipped the rest and still answered `PROCEED` (one probe each, 2026-12-30).
   - *One-way boundary*: `summon` wraps downstream advisor CLIs; it does not crawl host-agent PID trees, scrape `catchup` output, parse transcript JSONL, or sit on host Stop hooks.
   - *Delegated edits*: Handing work to another agent belongs to the agent's own subagents or an orchestrator. `summon` only reviews.
@@ -25,7 +25,7 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
   - Routes (`oracle`, `critic`, `prose`, `computer-use`), aliases, and advisor profiles live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`).
 - **Single writer (`single writer`)**:
   - Only the caller mutates the workspace; every advisor runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`command` denied). No adapter accepts a write mode.
-  - `events.jsonl` is append-only (`O_APPEND`); no row is rewritten.
+  - The main thread appends each result to `events.jsonl` once. With `--stream` it records each answer before printing it, even while other advisors run.
 - **Attempt is not status (`attempt is not status`)**:
   - There is no status file. Each advisor call appends one `consult` row on every exit (`ok`, `timeout`, `error`). A rating or miss is a new row; `summon log --failures` derives the current view from the newest rows.
 
