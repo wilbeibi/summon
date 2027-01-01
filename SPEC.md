@@ -57,7 +57,7 @@ Each list is sorted newest first and capped by `--limit` (default 20).
 ## 5. Bundle, Isolation, and Parallel Execution
 
 ### 5.1 Bundle
-Every review sends the question and optional `--plan` file. When the panel includes `agy` with repository access, the shared prompt also includes the starting HEAD or reports it unavailable. `summon` never reads session transcripts or runs `git diff` to build prompts. A review with neither a question (arg or stdin) nor `--plan` exits `2`.
+Every review sends the question and optional `--plan` file. When `agy` has repository access, its prompt also includes the starting HEAD or reports it unavailable. `summon` never reads session transcripts or runs `git diff` to build prompts. A review with neither a question (arg or stdin) nor `--plan` exits `2`.
 
 - **`--plan <file>`**: Reads all of `<file>` into `<plan_document>` and defaults to **`--no-tools`** unless `--with-tools` is passed.
 - **Size limit**: The whole prompt (contract, question, and file) may be at most 800,000 UTF-8 bytes for `claude` and `codex` advisors and 120,000 for `agy`. If it is over the limit of any selected advisor, `summon` names that advisor and exits `2` before calling any advisor or writing a ledger row. Input is never truncated. `--dry-run` applies the same check.
@@ -70,7 +70,7 @@ Every review sends the question and optional `--plan` file. When the panel inclu
 - Every advisor runs in its own POSIX process group; timeout, Ctrl-C, `SIGTERM`, and `SIGHUP` terminate all active advisor process groups. After a signal, `summon` still records one row per advisor (`error` for those it stopped), prints the answers that had finished, and exits `128 + signal`.
 
 ### 5.3 Parallel Panel Output
-By default, text and JSON retain the configured advisor order. `review --stream` prints one complete result at a time in completion order and rejects `--json` before launching any advisor. The main thread records each result first. Early rows keep `panel_status=running`. The last row for that `panel_id` carries the final status. After each 120 seconds without a completion, stderr lists pending advisors unless `--quiet` is set. The per-advisor timeout still applies.
+By default, text and JSON retain the configured advisor order. `review --stream` prints one complete result at a time in completion order and rejects `--json` before launching any advisor. The main thread records each result first. Early rows omit `panel_status`; the last row for that `panel_id` carries the final status. After each 120 seconds without a completion, stderr lists pending advisors unless `--quiet` is set. The per-advisor timeout still applies.
 
 When `len(selected_advisors) > 1`:
 - Advisors execute concurrently in a thread pool (`max_workers = len(selected_advisors)`).

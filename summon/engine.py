@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Callable, Generator, Iterator
+from typing import Callable, Generator
 
 from .adapters import get_adapter
 from .bundle import CallerIdentity, assemble_bundle, build_advisor_contract
@@ -113,6 +113,7 @@ def _stop_on_signal() -> Generator[None, None, None]:
     try:
         yield
     finally:
+        _stop_signal = None
         for sig, old in previous.items():
             signal.signal(sig, old)
 
@@ -314,60 +315,72 @@ def format_panel_output(
 
 def _run_advisors(
     req: ConsultRequest,
-    contract: str,
+    contracts: dict[str, str],
     bundle: str,
     on_wait: Callable[[str], None] | None,
-) -> Iterator[tuple[AdvisorSpec, AdvisorResult]]:
+) -> Generator[tuple[int, AdvisorSpec, AdvisorResult], None, None]:
     advisors = req.decision.advisors
 
-    def _call_one(spec: AdvisorSpec) -> tuple[AdvisorSpec, AdvisorResult]:
+    def _call_one(idx: int, spec: AdvisorSpec) -> tuple[int, AdvisorSpec, AdvisorResult]:
         timeout = req.timeout_override if req.timeout_override > 0 else spec.timeout_seconds
-        return spec, run_advisor(spec, contract, bundle, req.identity.cwd, timeout, no_tools=req.no_tools)
+        return idx, spec, run_advisor(
+            spec, contracts[spec.advisor_id], bundle, req.identity.cwd, timeout, no_tools=req.no_tools
+        )
 
     if len(advisors) == 1 and on_wait is None:
-        yield _call_one(advisors[0])
+        yield _call_one(0, advisors[0])
         return
 
     with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
-        if on_wait is None:
-            yield from pool.map(_call_one, advisors)
-            return
-        pending = {pool.submit(_call_one, spec): spec.advisor_id for spec in advisors}
-        while pending:
-            done, _ = wait(pending, timeout=PROGRESS_INTERVAL_S, return_when=FIRST_COMPLETED)
-            if not done:
-                on_wait(", ".join(pending.values()))
-            for future in done:
-                del pending[future]
-                yield future.result()
+        pending = {pool.submit(_call_one, idx, spec): spec.advisor_id for idx, spec in enumerate(advisors)}
+        try:
+            while pending:
+                done, _ = wait(
+                    pending,
+                    timeout=PROGRESS_INTERVAL_S if on_wait is not None else None,
+                    return_when=FIRST_COMPLETED,
+                )
+                if not done and on_wait is not None:
+                    on_wait(", ".join(pending.values()))
+                for future in done:
+                    del pending[future]
+                    yield future.result()
+        finally:
+            if pending:
+                global _stop_signal
+                if _stop_signal is None:
+                    _stop_signal = signal.SIGTERM
 
 
-def build_bundle_and_contract(req: ConsultRequest, head_sha: str | None = None) -> tuple[str, str]:
+def build_bundle_and_contract(req: ConsultRequest, head_sha: str | None = None) -> tuple[str, str, dict[str, str]]:
     plan_file = Path(req.plan_path).expanduser() if req.plan_path else None
     if plan_file and not plan_file.is_file():
         raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
     bundle = assemble_bundle(req.identity, question=req.question, plan_path=plan_file)
-    contract = build_advisor_contract(req.decision.focus, no_tools=req.no_tools)
-    if not req.no_tools and any(spec.runner == "agy" for spec in req.decision.advisors):
-        head = _git_head(req.identity.cwd) if head_sha is None else head_sha
-        contract = (
-            f"Git HEAD at review start: {head or 'unavailable'}. "
-            "For the Antigravity reviewer only: commands are disabled. Do not open .git. "
-            "Read working tree files and report any missing diff or history under NOT_CHECKED.\n"
-            f"{contract}"
-        )
-    _require_prompt_fits(req, len(f"{contract}\n\n{bundle}".encode("utf-8")))
-    return bundle, contract
+    base_contract = build_advisor_contract(req.decision.focus, no_tools=req.no_tools)
+    head = _git_head(req.identity.cwd) if head_sha is None else head_sha
+    contracts = {
+        spec.advisor_id: f"{get_adapter(spec.runner).contract_prefix(head_sha=head, no_tools=req.no_tools)}{base_contract}"
+        for spec in req.decision.advisors
+    }
+    _require_prompt_fits(req, bundle, contracts)
+    return bundle, base_contract, contracts
 
 
-def _require_prompt_fits(req: ConsultRequest, size: int) -> None:
+def _require_prompt_fits(req: ConsultRequest, bundle: str, contracts: dict[str, str]) -> None:
     """Refuse an oversized review before any advisor runs, so no verdict rests on part of the input."""
-    limits = {spec.advisor_id: get_adapter(spec.runner).max_prompt_bytes for spec in req.decision.advisors}
-    too_small = [f"{advisor_id} (limit {limit:,})" for advisor_id, limit in limits.items() if size > limit]
+    too_small: list[str] = []
+    oversized = 0
+    for spec in req.decision.advisors:
+        limit = get_adapter(spec.runner).max_prompt_bytes
+        size = len(f"{contracts[spec.advisor_id]}\n\n{bundle}".encode("utf-8"))
+        if size > limit:
+            oversized = max(oversized, size)
+            too_small.append(f"{spec.advisor_id} (limit {limit:,})")
     if too_small:
         source = f"with {req.plan_path}, the prompt" if req.plan_path else "the prompt"
         raise ConfigError(
-            f"{source} is {size:,} bytes, too large for {', '.join(too_small)}. Nothing was sent. "
+            f"{source} is {oversized:,} bytes, too large for {', '.join(too_small)}. Nothing was sent. "
             "Split the input, for example one diff per path, and review each part; "
             "or name advisors with a higher limit in --to."
         )
@@ -393,7 +406,7 @@ def execute_consultation(
     on_wait: Callable[[str], None] | None = None,
 ) -> PanelResult:
     head_sha = _git_head(req.identity.cwd)  # before the call: a commit made during the review was not reviewed
-    bundle, contract = build_bundle_and_contract(req, head_sha)
+    bundle, _, contracts = build_bundle_and_contract(req, head_sha)
     panel_id = new_id("pan")
     advisors = req.decision.advisors
 
@@ -428,12 +441,15 @@ def execute_consultation(
 
     with _stop_on_signal():
         start = time.monotonic()
-        pairs = []
-        for spec, res in _run_advisors(req, contract, bundle, on_wait):
-            pairs.append((spec, res))
-            if on_result and len(pairs) < len(advisors):
-                record(spec, res, "running")
+        collected: list[tuple[int, AdvisorSpec, AdvisorResult]] = []
+        with closing(_run_advisors(req, contracts, bundle, on_wait)) as results:
+            for idx, spec, res in results:
+                collected.append((idx, spec, res))
+                if on_result and len(collected) < len(advisors):
+                    record(spec, res, "")
 
+        ordered = collected if on_result else sorted(collected, key=lambda item: item[0])
+        pairs = [(spec, res) for _, spec, res in ordered]
         panel = format_panel_output(pairs, int((time.monotonic() - start) * 1000), panel_id)
         unrecorded = pairs[-1:] if on_result else pairs
         for spec, res in unrecorded:

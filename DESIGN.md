@@ -16,7 +16,7 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
 
 - **Right layer (`right layer`)**:
   - *Execution*: Delegate advisor turns to installed subscription CLIs (`codex exec`, `claude -p`, `agy -p`) under their native read-only flags instead of re-implementing multi-provider tool loops over API keys.
-  - *Context*: Send the question and optional `--plan` file. When a panel includes `agy` with file access, include the starting commit ID so it can avoid reading `.git`. The advisor reads the repository itself with fresh eyes instead of inheriting the executor's session transcript or working-tree noise.
+  - *Context*: Send the question and optional `--plan` file. When `agy` has file access, its adapter includes the starting commit ID so it can avoid reading `.git`. The advisor reads the repository itself with fresh eyes instead of inheriting the executor's session transcript or working-tree noise.
   - *Whole input or none*: A prompt over an advisor's size limit is refused before any call. Cutting it, or telling the advisor to read the rest, is not reliable: `claude` was denied a file outside its workspace, and `codex` skipped the rest and still answered `PROCEED` (one probe each, 2026-12-30).
   - *One-way boundary*: `summon` wraps downstream advisor CLIs; it does not crawl host-agent PID trees, scrape `catchup` output, parse transcript JSONL, or sit on host Stop hooks.
   - *Delegated edits*: Handing work to another agent belongs to the agent's own subagents or an orchestrator. `summon` only reviews.

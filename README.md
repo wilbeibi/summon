@@ -57,7 +57,7 @@ summon doctor
 
 ## What the Advisor Sees
 
-Each review includes your question and the optional `--plan` file. When Antigravity can read the repository, the panel also receives the starting Git commit ID. It never reads your session transcript or sends `git status`.
+Each review includes your question and the optional `--plan` file. When Antigravity can read the repository, it also receives the starting Git commit ID. It never reads your session transcript or sends `git status`.
 
 The advisor can still read files in the workspace (`--cwd`, default: the current directory) unless you pass `--plan` or `--no-tools`. Claude and Antigravity advisors cannot run commands, so pass committed changes as a file:
 

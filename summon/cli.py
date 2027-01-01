@@ -119,17 +119,19 @@ def _resolve_identity(ns: argparse.Namespace) -> CallerIdentity:
 
 
 def _print_hint(r: AdvisorResult) -> None:
+    if r.status == "ok":
+        return
     error = r.error_message.lower()
     if r.status == "timeout":
         hint = "Narrow the review or allow more time with --timeout SECONDS."
+    elif error.startswith("stopped by "):
+        return
     elif "read_file" in error and ("denied" in error or "permission" in error):
         hint = "Supply the missing diff or files with --plan PATH for a review without tools."
     elif any(word in error for word in ("429", "resource_exhausted", "rate limit", "usage limit")):
         hint = "Wait for the provider's retry window before requesting another review."
-    elif any(word in error for word in ("sign in", "login", "auth", "401")):
-        hint = "Run 'summon doctor' to check CLI auth."
     else:
-        return
+        hint = "Run 'summon doctor' to check auth, binaries, and models."
     _eprint(f"[summon] {r.advisor_id}: {hint}")
 
 
@@ -275,34 +277,42 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
     )
 
     if ns.dry_run:
-        bundle, contract = build_bundle_and_contract(req)
+        bundle, base_contract, contracts = build_bundle_and_contract(req)
+        unique_contracts = set(contracts.values())
+        display_contract = next(iter(unique_contracts)) if len(unique_contracts) == 1 else base_contract
+        advisor_notes = {
+            aid: c.removesuffix(base_contract).strip()
+            for aid, c in contracts.items()
+            if c != display_contract and c.endswith(base_contract)
+        }
         if ns.json:
-            print(
-                json.dumps(
-                    {
-                        "caller": identity.caller,
-                        "caller_model": identity.caller_model,
-                        "session_id": identity.session_id,
-                        "route": decision.route_name,
-                        "matched_by": decision.matched_by,
-                        "advisors": list(decision.advisor_ids),
-                        "skipped": list(decision.skipped),
-                        "no_tools": no_tools,
-                        "cwd": identity.cwd,
-                        "contract": contract,
-                        "bundle": bundle,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+            payload: dict[str, Any] = {
+                "caller": identity.caller,
+                "caller_model": identity.caller_model,
+                "session_id": identity.session_id,
+                "route": decision.route_name,
+                "matched_by": decision.matched_by,
+                "advisors": list(decision.advisor_ids),
+                "skipped": list(decision.skipped),
+                "no_tools": no_tools,
+                "cwd": identity.cwd,
+                "contract": display_contract,
+                "bundle": bundle,
+            }
+            if advisor_notes:
+                payload["advisor_notes"] = advisor_notes
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             mode = "no-tools" if no_tools else "repo-readonly"
             print(
                 f"# Route: {decision.route_name} ({decision.matched_by}) -> {','.join(decision.advisor_ids)} [{mode}]\n"
                 f"# Caller: {identity.caller}; cwd: {identity.cwd}\n"
             )
-            print(contract)
+            for aid, note in advisor_notes.items():
+                print(f"# Advisor note ({aid}): {note}")
+            if advisor_notes:
+                print()
+            print(display_contract)
             print()
             print(bundle)
         return 0
