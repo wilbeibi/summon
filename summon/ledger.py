@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+from statistics import median
 from typing import Any
 
 from .config import state_dir
@@ -194,3 +195,23 @@ def collect_failures(rows: list[dict[str, Any]], limit: int = 20) -> dict[str, l
     misses.sort(key=lambda e: e["at"], reverse=True)
     cap = limit if limit > 0 else None
     return {"noise": noise[:cap], "misses": misses[:cap]}
+
+
+def advisor_stats(rows: list[dict[str, Any]], limit: int = 0) -> dict[str, dict[str, Any]]:
+    rated = {r.get("advice_id") for r in rows if r.get("kind") == "rating"}
+    calls = [r for r in rows if r.get("kind") == "consult" and r.get("status") in ("ok", "error", "timeout")]
+    stats: dict[str, dict[str, Any]] = {}
+    durations: dict[str, list[int]] = {}
+    if limit > 0:
+        calls = calls[-limit:]
+    for row in calls:
+        advisor = row.get("advisor", "?")
+        counts = stats.setdefault(advisor, dict(ok=0, error=0, timeout=0, unrated=0, median_ms=None))
+        counts[row["status"]] += 1
+        if row["status"] == "ok":
+            counts["unrated"] += row.get("advice_id") not in rated
+            if isinstance(row.get("duration_ms"), int):
+                durations.setdefault(advisor, []).append(row["duration_ms"])
+    for advisor, times in durations.items():
+        stats[advisor]["median_ms"] = median(times)
+    return stats

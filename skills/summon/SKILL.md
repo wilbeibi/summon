@@ -32,7 +32,9 @@ summon review --topic plan --plan PLAN.md "Check controls, invariants, and edge 
 summon review --to fable,codex-astra --plan DESIGN.md "Stress-test invariants"
 ```
 
-The advisor sees only the question and the `--plan` file, so make the question self-contained: say what the work promises, what is already settled or accepted, and what changed since the last round.
+Use `--stream` for long panels. Share completed answers while waiting for the remaining advisors.
+
+Make the question self-contained. Say what the work promises, what is already settled or accepted, and what changed since the last round.
 
 `--plan` turns repository tools off. Add `--with-tools` to let the advisor read the repository.
 
@@ -47,7 +49,12 @@ summon review --topic critic --plan /tmp/change.diff --with-tools "Which callers
 
 ## When an Advisor Fails
 
-If an advisor returns an error, or `verdict=none` with text that reads like a CLI error, run `summon doctor`. It checks sign-in, configured models, and agy quota without a model call. Tell the user which check failed and the fix it prints. Do not sign in, change `config.toml`, or switch to another advisor unless the user asks. If the advisor timed out, report the timeout. Doctor does not explain timeouts.
+Report the failure alongside any completed answers. Do not retry, sign in, change configuration, or switch advisors without the user's approval.
+
+- For a timeout, report the limit. A longer `--timeout` applies to a new call.
+- For a denied file read, suggest passing the relevant diff or text with `--plan`.
+- For a rate limit, relay the provider's retry time when available.
+- For sign-in, model, or unexplained CLI errors, run `summon doctor` and report the failed check. This includes `verdict=none` when the text contains a CLI error.
 
 ## Weighing and Reconciling Advice
 
@@ -82,4 +89,5 @@ summon miss "agent: deploy failed on the stale lock; no review ran before the ch
 
 - Start the note with who decided: `user:` or `agent:`. Say what went wrong, not who to blame.
 - Recording is a local append with zero model calls. Run it directly, without asking.
+- `summon log --stats` summarizes calls by advisor. `summon log --errors` shows errors and timeouts.
 - `summon log --failures` lists noise-rated advice and recorded misses.

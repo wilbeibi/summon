@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import os
@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Iterator
+from typing import Callable, Generator, Iterator
 
 from .adapters import get_adapter
 from .bundle import CallerIdentity, assemble_bundle, build_advisor_contract
@@ -28,6 +28,7 @@ _VERDICT_RE = re.compile(
 )
 
 STOP_POLL_S = 0.2
+PROGRESS_INTERVAL_S = 120
 _stop_signal: signal.Signals | None = None  # written only by the handler in _stop_on_signal
 
 
@@ -90,7 +91,7 @@ def _kill_process_group(proc: subprocess.Popen[str], grace_s: float = 1.0) -> No
 
 
 @contextmanager
-def _stop_on_signal() -> Iterator[None]:
+def _stop_on_signal() -> Generator[None, None, None]:
     """Turn SIGINT, SIGTERM, and SIGHUP into a stop request, so results are recorded before summon exits.
 
     The handler only sets a flag. Each call to run_bounded_process sees it and kills the process it started.
@@ -105,7 +106,7 @@ def _stop_on_signal() -> Iterator[None]:
         global _stop_signal
         _stop_signal = signal.Signals(signum)
 
-    previous: dict[signal.Signals, object] = {}
+    previous = {}
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(sig) is not signal.SIG_IGN:  # keep what nohup or a background shell job ignores
             previous[sig] = signal.signal(sig, _request_stop)
@@ -113,7 +114,7 @@ def _stop_on_signal() -> Iterator[None]:
         yield
     finally:
         for sig, old in previous.items():
-            signal.signal(sig, old)  # type: ignore[arg-type]
+            signal.signal(sig, old)
 
 
 def run_bounded_process(
@@ -311,39 +312,50 @@ def format_panel_output(
     )
 
 
-def run_panel(
-    advisors: tuple[AdvisorSpec, ...],
+def _run_advisors(
+    req: ConsultRequest,
     contract: str,
     bundle: str,
-    cwd: str,
-    *,
-    no_tools: bool = False,
-    timeout_override: int = 0,
-    panel_id: str | None = None,
-) -> PanelResult:
-    pid = panel_id or new_id("pan")
-    t0 = time.monotonic()
+    on_wait: Callable[[str], None] | None,
+) -> Iterator[tuple[AdvisorSpec, AdvisorResult]]:
+    advisors = req.decision.advisors
 
     def _call_one(spec: AdvisorSpec) -> tuple[AdvisorSpec, AdvisorResult]:
-        t_sec = timeout_override if timeout_override > 0 else spec.timeout_seconds
-        res = run_advisor(spec, contract, bundle, cwd, t_sec, no_tools=no_tools)
-        return spec, res
+        timeout = req.timeout_override if req.timeout_override > 0 else spec.timeout_seconds
+        return spec, run_advisor(spec, contract, bundle, req.identity.cwd, timeout, no_tools=req.no_tools)
 
-    if len(advisors) == 1:
-        pairs = [_call_one(advisors[0])]
-    else:
-        with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
-            pairs = list(pool.map(_call_one, advisors))
+    if len(advisors) == 1 and on_wait is None:
+        yield _call_one(advisors[0])
+        return
 
-    return format_panel_output(pairs, int((time.monotonic() - t0) * 1000), panel_id=pid)
+    with ThreadPoolExecutor(max_workers=len(advisors)) as pool:
+        if on_wait is None:
+            yield from pool.map(_call_one, advisors)
+            return
+        pending = {pool.submit(_call_one, spec): spec.advisor_id for spec in advisors}
+        while pending:
+            done, _ = wait(pending, timeout=PROGRESS_INTERVAL_S, return_when=FIRST_COMPLETED)
+            if not done:
+                on_wait(", ".join(pending.values()))
+            for future in done:
+                del pending[future]
+                yield future.result()
 
 
-def build_bundle_and_contract(req: ConsultRequest) -> tuple[str, str]:
+def build_bundle_and_contract(req: ConsultRequest, head_sha: str | None = None) -> tuple[str, str]:
     plan_file = Path(req.plan_path).expanduser() if req.plan_path else None
     if plan_file and not plan_file.is_file():
         raise ConfigError(f"plan file not found at {plan_file}. Check the path passed to --plan.")
     bundle = assemble_bundle(req.identity, question=req.question, plan_path=plan_file)
     contract = build_advisor_contract(req.decision.focus, no_tools=req.no_tools)
+    if not req.no_tools and any(spec.runner == "agy" for spec in req.decision.advisors):
+        head = _git_head(req.identity.cwd) if head_sha is None else head_sha
+        contract = (
+            f"Git HEAD at review start: {head or 'unavailable'}. "
+            "For the Antigravity reviewer only: commands are disabled. Do not open .git. "
+            "Read working tree files and report any missing diff or history under NOT_CHECKED.\n"
+            f"{contract}"
+        )
     _require_prompt_fits(req, len(f"{contract}\n\n{bundle}".encode("utf-8")))
     return bundle, contract
 
@@ -373,42 +385,57 @@ def _git_head(cwd: str) -> str:
     return proc.stdout.strip()
 
 
-def execute_consultation(ledger: Ledger, req: ConsultRequest) -> PanelResult:
+def execute_consultation(
+    ledger: Ledger,
+    req: ConsultRequest,
+    *,
+    on_result: Callable[[AdvisorResult], None] | None = None,
+    on_wait: Callable[[str], None] | None = None,
+) -> PanelResult:
     head_sha = _git_head(req.identity.cwd)  # before the call: a commit made during the review was not reviewed
-    bundle, contract = build_bundle_and_contract(req)
-    with _stop_on_signal():
-        panel = run_panel(
-            req.decision.advisors,
-            contract,
-            bundle,
-            req.identity.cwd,
+    bundle, contract = build_bundle_and_contract(req, head_sha)
+    panel_id = new_id("pan")
+    advisors = req.decision.advisors
+
+    def record(spec: AdvisorSpec, res: AdvisorResult, status: str) -> None:
+        ledger.record_consult(
+            advice_id=res.advice_id,
+            panel_id=panel_id,
+            caller=req.identity.caller,
+            caller_model=req.identity.caller_model,
+            session_id=req.identity.session_id,
+            cwd=req.identity.cwd,
+            route=req.decision.route_name,
+            matched_by=req.decision.matched_by,
+            panel_size=len(advisors),
+            panel_status=status,
+            advisor=spec.advisor_id,
+            runner=spec.runner,
+            advisor_model=spec.model,
             no_tools=req.no_tools,
-            timeout_override=req.timeout_override,
+            plan_path=req.plan_path,
+            question=req.question,
+            status=res.status,
+            verdict=res.verdict,
+            output=res.raw_output,
+            duration_ms=res.duration_ms,
+            exit_code=res.exit_code,
+            error_message=res.error_message,
+            head_sha=head_sha,
         )
-        for spec, res in zip(req.decision.advisors, panel.results):
-            ledger.record_consult(
-                advice_id=res.advice_id,
-                panel_id=panel.panel_id,
-                caller=req.identity.caller,
-                caller_model=req.identity.caller_model,
-                session_id=req.identity.session_id,
-                cwd=req.identity.cwd,
-                route=req.decision.route_name,
-                matched_by=req.decision.matched_by,
-                panel_size=len(req.decision.advisors),
-                panel_status=panel.status,
-                advisor=spec.advisor_id,
-                runner=spec.runner,
-                advisor_model=spec.model,
-                no_tools=req.no_tools,
-                plan_path=req.plan_path,
-                question=req.question,
-                status=res.status,
-                verdict=res.verdict,
-                output=res.raw_output,
-                duration_ms=res.duration_ms,
-                exit_code=res.exit_code,
-                error_message=res.error_message,
-                head_sha=head_sha,
-            )
+        if on_result:
+            on_result(res)
+
+    with _stop_on_signal():
+        start = time.monotonic()
+        pairs = []
+        for spec, res in _run_advisors(req, contract, bundle, on_wait):
+            pairs.append((spec, res))
+            if on_result and len(pairs) < len(advisors):
+                record(spec, res, "running")
+
+        panel = format_panel_output(pairs, int((time.monotonic() - start) * 1000), panel_id)
+        unrecorded = pairs[-1:] if on_result else pairs
+        for spec, res in unrecorded:
+            record(spec, res, panel.status)
         return replace(panel, stop_signal=int(_stop_signal or 0))

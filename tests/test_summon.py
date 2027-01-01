@@ -277,6 +277,37 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
 
 
 class ParallelPanelTests(unittest.TestCase):
+    def test_stream_delivers_and_records_fast_answer_before_slow_advisor_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = _clean_env(PATH=f"{tmp}:/usr/bin:/bin", SUMMON_STATE_DIR=tmp, SUMMON_CONFIG_DIR=tmp)
+            (root / "claude").write_text("#!/bin/sh\nwhile [ ! -f release ]; do sleep 0.05; done\necho slow\n")
+            (root / "agy").write_text("#!/bin/sh\necho fast\n")
+            for name in ("claude", "agy"):
+                (root / name).chmod(0o755)
+            cmd = [sys.executable, BIN_SUMMON, "review", "--stream", "--to", "fable,carbon", "--timeout", "5", "check"]
+            invalid = subprocess.run([*cmd, "--json"], env=env, cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertFalse((root / "events.jsonl").exists())
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=tmp) as proc:
+                assert proc.stdout
+                try:
+                    self.assertIn("carbon", proc.stdout.readline())
+                    self.assertEqual(proc.stdout.readline().strip(), "fast")
+                    self.assertIsNone(proc.poll())
+                    first = json.loads((root / "events.jsonl").read_text())
+                    self.assertEqual(first["advisor"], "carbon")
+                    self.assertEqual(first["panel_status"], "running")
+                finally:
+                    (root / "release").touch()
+                rest, err = proc.communicate(timeout=8)
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertIn("slow", rest)
+                self.assertNotIn("fast", rest)
+            rows = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([r["advisor"] for r in rows], ["carbon", "fable"])
+            self.assertEqual(rows[-1]["panel_status"], "ok")
+
     def test_parallel_panel_runs_concurrently_and_logs_question_and_advice(self) -> None:
         # Oracle: SPEC.md Section 5.3 (fanout-2 runs concurrently without a worst-verdict voting layer)
         # and Section 4 (each consult row keeps the question and the advisor's own text).
@@ -445,6 +476,9 @@ class ParallelPanelTests(unittest.TestCase):
                 SUMMON_CONFIG_DIR=str(tmp_path / "empty_cfg"),
                 SUMMON_STATE_DIR=str(tmp_path / "state"),
             )
+            preview = [sys.executable, BIN_SUMMON, "review", "--dry-run", "--to", "carbon", "--cwd", str(repo)]
+            self.assertIn(reviewed, subprocess.check_output([*preview, "check"], text=True, env=env))
+            self.assertNotIn(reviewed, subprocess.check_output([*preview, "--no-tools", "check"], text=True, env=env))
             for cwd in (repo, plain):
                 proc = subprocess.run(
                     [sys.executable, BIN_SUMMON, "review", "--caller", "codex", "--to", "fable", "--cwd", str(cwd), "Check it"],
@@ -744,6 +778,7 @@ keywords = ["ablation"]
             )
             self.assertEqual(run.returncode, 1, run.stderr)
             self.assertIn("timed out", run.stderr)
+            self.assertIn("--timeout", run.stderr)
             self.assertNotIn("summon doctor", run.stderr)
 
     def test_a_failed_advisor_reports_the_end_of_its_error_output(self) -> None:
@@ -769,11 +804,26 @@ keywords = ["ablation"]
             )
             self.assertEqual(run.returncode, 1, run.stderr)
             self.assertIn("ERROR: usage limit reached", run.stderr)
+            self.assertIn("retry window", run.stderr)
+            self.assertNotIn("summon doctor", run.stderr)
             row = json.loads((tmp_path / "state" / "events.jsonl").read_text())
             self.assertIn("ERROR: usage limit reached", row["error_message"])
 
 
 class FailureCollectionTests(unittest.TestCase):
+    def test_log_distinguishes_runner_errors_from_advice_quality(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _clean_env(SUMMON_STATE_DIR=tmp, SUMMON_CONFIG_DIR=tmp)
+            ledger = Ledger(Path(tmp))
+            for i, status in enumerate(("error", "ok", "timeout", "ok")):
+                ledger.append(dict(kind="consult", advisor="a", advice_id=str(i), status=status, duration_ms=100 * i))
+            ledger.record_rating("1", "noise")
+            cmd = [sys.executable, BIN_SUMMON, "log", "--json"]
+            errors = json.loads(subprocess.check_output([*cmd, "--errors", "-n", "1"], env=env))
+            self.assertEqual([r["advice_id"] for r in errors], ["2"])
+            stats = json.loads(subprocess.check_output([*cmd, "--stats"], env=env))
+            self.assertEqual(stats["a"], {"ok": 2, "error": 1, "timeout": 1, "median_ms": 200, "unrated": 1})
+
     def test_rate_and_miss_feed_the_failure_report(self) -> None:
         # Oracle: SPEC.md Section 4 (failure report = advice whose newest rating is noise + recorded misses;
         # historical rows from removed features stay readable and gate rows stay hidden).
