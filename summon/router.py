@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import difflib
 from fnmatch import fnmatchcase
 
-from .config import AdvisorSpec, Config, RouteSpec
+from .adapters import cli_effort
+from .config import VALID_EFFORTS, AdvisorSpec, Config, RouteSpec
 
 
 class RoutingError(ValueError):
-    """Raised when explicit --to or --topic does not match known definitions."""
+    """Raised when explicit --to, --topic, or --effort does not match known definitions."""
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class RoutingContext:
     caller_model: str = ""
     explicit_to: str | tuple[str, ...] | None = None
     explicit_topic: str | None = None
+    effort_override: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,21 +64,27 @@ def _is_self_excluded(advisor: AdvisorSpec, caller: str, caller_model: str) -> b
     return False
 
 
-def _pick_advisors(
-    candidates: tuple[str, ...],
+def _runner_count(config: Config, advisor_ids: list[str]) -> int:
+    return len({config.advisors[adv_id].runner for adv_id in advisor_ids})
+
+
+def _collect_eligible(
+    advisor_ids: tuple[str, ...] | list[str],
     config: Config,
     caller: str,
     caller_model: str,
-    fanout: int = 1,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Select up to `fanout` distinct (runner, model) advisors, skipping the caller's own family."""
-    selected: list[str] = []
-    seen_backends: set[tuple[str, str]] = set()
-    skipped_self: list[str] = []
-
-    pool = list(candidates) + [a for a in config.default_advisors if a not in candidates]
-    for adv_id in pool:
-        if len(selected) >= fanout:
+    seen_backends: set[tuple[str, str]],
+    skipped_self: list[str],
+    *,
+    stop_when: object = None,
+    already: list[str] | None = None,
+) -> list[str]:
+    """Append eligible advisors from `advisor_ids`, recording self-exclusions actually evaluated."""
+    eligible: list[str] = []
+    prior = already or []
+    for adv_id in advisor_ids:
+        combined = prior + eligible
+        if callable(stop_when) and stop_when(combined):
             break
         spec = config.advisors[adv_id]
         backend_key = (spec.runner, spec.model)
@@ -86,13 +94,70 @@ def _pick_advisors(
             if adv_id not in skipped_self:
                 skipped_self.append(adv_id)
             continue
-        selected.append(adv_id)
+        eligible.append(adv_id)
         seen_backends.add(backend_key)
+    return eligible
 
-    if not selected:
-        selected.append(candidates[0])
 
-    return tuple(selected), tuple(skipped_self)
+def _select_panel(config: Config, route_eligible: list[str], default_eligible: list[str], fanout: int) -> list[str]:
+    """Fill `fanout` from the route first, preferring distinct runners, then spill into defaults."""
+    selected: list[str] = []
+    if fanout > 1:
+        seen_runners: set[str] = set()
+        for pool in (route_eligible, default_eligible):
+            for adv_id in pool:
+                if len(selected) >= fanout:
+                    return selected
+                runner = config.advisors[adv_id].runner
+                if runner in seen_runners:
+                    continue
+                selected.append(adv_id)
+                seen_runners.add(runner)
+    for pool in (route_eligible, default_eligible):
+        for adv_id in pool:
+            if len(selected) >= fanout:
+                return selected
+            if adv_id not in selected:
+                selected.append(adv_id)
+    return selected
+
+
+def _pick_advisors(
+    candidates: tuple[str, ...],
+    config: Config,
+    caller: str,
+    caller_model: str,
+    fanout: int = 1,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Select up to `fanout` advisors from the route, spilling to defaults only when the route cannot fill."""
+    seen_backends: set[tuple[str, str]] = set()
+    skipped_self: list[str] = []
+
+    def panel_filled(ids: list[str]) -> bool:
+        return len(ids) >= fanout and (fanout == 1 or _runner_count(config, ids) >= fanout)
+
+    route_eligible = _collect_eligible(
+        candidates, config, caller, caller_model, seen_backends, skipped_self, stop_when=panel_filled
+    )
+
+    default_eligible: list[str] = []
+    if len(route_eligible) < fanout:
+        defaults = [adv_id for adv_id in config.default_advisors if adv_id not in candidates]
+        default_eligible = _collect_eligible(
+            defaults,
+            config,
+            caller,
+            caller_model,
+            seen_backends,
+            skipped_self,
+            stop_when=panel_filled,
+            already=route_eligible,
+        )
+
+    eligible = route_eligible + default_eligible
+    if not eligible:
+        return (candidates[0],), tuple(skipped_self)
+    return tuple(_select_panel(config, route_eligible, default_eligible, fanout)), tuple(skipped_self)
 
 
 def _require_route(topic: str, config: Config) -> RouteSpec:
@@ -104,6 +169,11 @@ def _require_route(topic: str, config: Config) -> RouteSpec:
     raise RoutingError(f"unknown topic {topic!r}.{hint}")
 
 
+def _effective_advisor(spec: AdvisorSpec, effort_override: str) -> AdvisorSpec:
+    effective = cli_effort(spec.runner, effort_override or spec.effort)
+    return replace(spec, effort=effective) if effective != spec.effort else spec
+
+
 def _build_decision(
     route_name: str,
     matched_by: str,
@@ -112,12 +182,15 @@ def _build_decision(
     focus: str,
     candidates: tuple[str, ...],
     skipped: tuple[str, ...] = (),
+    *,
+    effort_override: str = "",
 ) -> RouteDecision:
+    advisors = tuple(_effective_advisor(config.advisors[a], effort_override) for a in selected_ids)
     return RouteDecision(
         route_name=route_name,
         matched_by=matched_by,
         advisor_ids=selected_ids,
-        advisors=tuple(config.advisors[a] for a in selected_ids),
+        advisors=advisors,
         focus=focus,
         candidates=candidates,
         skipped=skipped,
@@ -126,6 +199,11 @@ def _build_decision(
 
 def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
     caller = (ctx.caller or "human").strip().lower()
+    effort_override = (ctx.effort_override or "").strip().lower()
+    if effort_override and effort_override not in VALID_EFFORTS:
+        raise RoutingError(
+            f"unknown effort {ctx.effort_override!r}. Expected one of: {', '.join(sorted(VALID_EFFORTS))}."
+        )
     explicit_targets = parse_target_list(ctx.explicit_to)
 
     if explicit_targets:
@@ -149,11 +227,18 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
             config=config,
             focus=focus,
             candidates=chosen,
+            effort_override=effort_override,
         )
 
     if ctx.explicit_topic:
         route = _require_route(ctx.explicit_topic, config)
-        chosen, skipped = _pick_advisors(route.advisors, config, caller, ctx.caller_model, fanout=route.fanout)
+        chosen, skipped = _pick_advisors(
+            route.advisors,
+            config,
+            caller,
+            ctx.caller_model,
+            fanout=route.fanout,
+        )
         return _build_decision(
             route_name=route.name,
             matched_by=f"topic:{ctx.explicit_topic.strip().lower()}",
@@ -162,6 +247,7 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
             focus=route.focus,
             candidates=route.advisors,
             skipped=skipped,
+            effort_override=effort_override,
         )
 
     chosen, skipped = _pick_advisors(config.default_advisors, config, caller, ctx.caller_model, fanout=1)
@@ -173,4 +259,5 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
         focus="",
         candidates=config.default_advisors,
         skipped=skipped,
+        effort_override=effort_override,
     )

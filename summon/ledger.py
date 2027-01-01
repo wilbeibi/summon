@@ -80,6 +80,7 @@ class Ledger:
         advisor: str,
         runner: str,
         advisor_model: str,
+        advisor_effort: str = "",
         no_tools: bool,
         plan_path: str,
         question: str,
@@ -115,6 +116,8 @@ class Ledger:
             "exit_code": exit_code,
             "output": output[:MAX_STORED_OUTPUT_CHARS],
         }
+        if advisor_effort:
+            row["advisor_effort"] = advisor_effort
         if panel_status:
             row["panel_status"] = panel_status
         if error_message:
@@ -198,21 +201,69 @@ def collect_failures(rows: list[dict[str, Any]], limit: int = 20) -> dict[str, l
     return {"noise": noise[:cap], "misses": misses[:cap]}
 
 
+def _new_stats_bucket() -> dict[str, Any]:
+    return {"ok": 0, "error": 0, "timeout": 0, "median_ms": None, "useful": 0, "noise": 0, "unrated": 0, "useful_rate": None}
+
+
+def _tally_call(bucket: dict[str, Any], times: list[int], row: dict[str, Any], latest_rating: dict[str, str]) -> None:
+    status = row["status"]
+    bucket[status] += 1
+    if status != "ok":
+        return
+    rating = latest_rating.get(str(row.get("advice_id") or ""))
+    bucket[rating if rating in ("useful", "noise") else "unrated"] += 1
+    if isinstance(row.get("duration_ms"), int):
+        times.append(row["duration_ms"])
+
+
+def _finalize_bucket(bucket: dict[str, Any], times: list[int]) -> None:
+    if times:
+        bucket["median_ms"] = round(median(times))
+    rated = bucket["useful"] + bucket["noise"]
+    if rated > 0:
+        bucket["useful_rate"] = round(bucket["useful"] / rated, 4)
+
+
 def advisor_stats(rows: list[dict[str, Any]], limit: int = 0) -> dict[str, dict[str, Any]]:
-    rated = {r["advice_id"] for r in rows if r.get("kind") == "rating" and r.get("advice_id")}
+    """Aggregate counts, median duration, and useful/noise rates by advisor with (route, model, effort) breakdown."""
+    latest_rating: dict[str, str] = {}
+    for r in rows:
+        if r.get("kind") == "rating" and r.get("advice_id"):
+            label = str(r.get("label") or "").strip().lower()
+            if label in ("useful", "noise"):
+                latest_rating[str(r["advice_id"])] = label
+
     calls = [r for r in rows if r.get("kind") == "consult" and r.get("status") in ("ok", "error", "timeout")]
-    stats: dict[str, dict[str, Any]] = {}
-    durations: dict[str, list[int]] = {}
     if limit > 0:
         calls = calls[-limit:]
+
+    stats: dict[str, dict[str, Any]] = {}
+    durations: dict[str, list[int]] = {}
+    sub_buckets: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
+    sub_durations: dict[tuple[str, str, str, str], list[int]] = {}
+
     for row in calls:
-        advisor = row.get("advisor", "?")
-        counts = stats.setdefault(advisor, {"ok": 0, "error": 0, "timeout": 0, "unrated": 0, "median_ms": None})
-        counts[row["status"]] += 1
-        if row["status"] == "ok":
-            counts["unrated"] += row.get("advice_id") not in rated
-            if isinstance(row.get("duration_ms"), int):
-                durations.setdefault(advisor, []).append(row["duration_ms"])
-    for advisor, times in durations.items():
-        stats[advisor]["median_ms"] = round(median(times))
+        advisor = str(row.get("advisor") or "?")
+        counts = stats.setdefault(advisor, _new_stats_bucket())
+        _tally_call(counts, durations.setdefault(advisor, []), row, latest_rating)
+
+        sub_key = (
+            str(row.get("route") or ""),
+            str(row.get("advisor_model") or ""),
+            str(row.get("advisor_effort") or ""),
+        )
+        sub = sub_buckets.setdefault(advisor, {}).setdefault(
+            sub_key,
+            {"route": sub_key[0], "model": sub_key[1], "effort": sub_key[2], **_new_stats_bucket()},
+        )
+        _tally_call(sub, sub_durations.setdefault((advisor, *sub_key), []), row, latest_rating)
+
+    for advisor, counts in stats.items():
+        _finalize_bucket(counts, durations.get(advisor, []))
+        breakdown: list[dict[str, Any]] = []
+        for sub_key in sorted(sub_buckets.get(advisor, {})):
+            sub = sub_buckets[advisor][sub_key]
+            _finalize_bucket(sub, sub_durations.get((advisor, *sub_key), []))
+            breakdown.append(sub)
+        counts["breakdown"] = breakdown
     return stats

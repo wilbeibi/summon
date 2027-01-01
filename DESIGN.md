@@ -4,7 +4,7 @@
 
 Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `/advisor` (`advisor_20260301`) pairs a cheap executor (Haiku/Sonnet) with a stronger model from the same vendor (Opus) via a zero-argument server-side tool. That design solves vertical cost scaling inside one API provider, but misses three requirements when an operator already runs multiple frontier agent CLIs (`claude`, `codex`, `agy`):
 
-1. **Cross-family second opinions**: A reviewer from the same model family shares the executor's blind spots. An operator wants the reviewer chosen from another family, by task: `fable` on systems design, `codex` on computer-use work, `neon` on prose.
+1. **Cross-family second opinions**: A reviewer from the same model family shares the executor's blind spots. An operator wants the reviewer chosen from another family, by task: `opus` on design, `neon` on pre-commit code review, `codex-astra` on adversarial panels, `carbon` on prose.
 2. **Repository-grounded verification**: Anthropic's server-side advisor has zero tools and sees only files the executor chose to read. Unread callers, config files, and runbooks remain invisible to both models.
 3. **Audit trail**: Recording each consultation (question, advisor response, `head_sha`) plus explicit ratings and misses lets the operator inspect where advice helped or missed.
 
@@ -22,7 +22,7 @@ Coding agents fail in predictable, model-correlated ways. Anthropic's built-in `
   - *Delegated edits*: Handing work to another agent belongs to the agent's own subagents or an orchestrator. `summon` only reviews.
 - **Primitives in code, policy in config (`separation of mechanism and policy`)**:
   - Code implements topic/target routing, bundle framing, sandboxed subprocess execution, doctor checks, and the append-only ledger.
-  - Routes (`oracle`, `critic`, `prose`, `computer-use`), aliases, and advisor profiles live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`).
+  - Routes (`oracle`, `review`, `critic`, `prose`, `computer-use`), aliases, and advisor profiles live exclusively in `$SUMMON_CONFIG_DIR/config.toml` (default `~/.config/summon/config.toml`).
 - **Single writer (`single writer`)**:
   - Only the caller mutates the workspace; every advisor runs under CLI-enforced read-only flags (`codex -s read-only`, `claude --tools Read,Grep,Glob`, `agy --sandbox` with `write_file`/`command` denied). No adapter accepts a write mode.
   - The main thread appends each result to `events.jsonl` once. With `--stream` it records each answer before printing it, even while other advisors run.
@@ -81,6 +81,10 @@ A review is meant to run only when a person asks: the user types `/summon` or `$
    - Working read-only invocation: `env -u ANTHROPIC_API_KEY claude -p --model <model> --effort <effort> --no-session-persistence --disable-slash-commands --tools "Read,Grep,Glob" --strict-mcp-config --setting-sources "" --system-prompt "<sys>"` with prompt on stdin.
 4. **Caller auto-detection**:
    - Pure environment-variable check: `ANTIGRAVITY_CONVERSATION_ID` (`agy`), `CODEX_THREAD_ID` (`codex`), `CLAUDECODE` / `CLAUDE_CODE_SESSION_ID` (`claude`). No PID-tree crawling or transcript reads.
+   - Caller model for `skip_models`: `--model-hint`, then `SUMMON_CALLER_MODEL`, then ambient `ANTHROPIC_MODEL` when Claude Code is detected. `SUMMON_CALLER_MODEL` still applies when `--caller` is set outside that harness.
+5. **Effort flags** (verified on `claude 2.1.358`, `codex-cli 0.180.0`, and `agy`):
+   - `claude -p --effort` and `codex exec --effort` both accept `low`, `medium`, `high`, `xhigh`, and `max` and pass them through unchanged.
+   - `agy --effort` accepts `low`, `medium`, `high`, and `xhigh` on `gemini-4-neon` (no `max`), and `low`, `medium`, and `high` on `gemini-4-carbon`. `AgyAdapter` clamps `max` to `xhigh` so a panel-wide `--effort max` runs `neon` at its highest tier instead of failing. Route resolution applies the same effective effort up front so `--dry-run`, stderr, and `events.jsonl` always record the effort actually sent. `summon doctor` checks `agy models` for `model` or `model-effort`, and fails when the listing is effort-suffixed but the configured tier is absent.
 
 ---
 

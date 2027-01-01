@@ -12,9 +12,9 @@ Any coding agent (`claude`, `codex`, `agy`) asks another model family for a read
 You:   /summon Run critic on DESIGN.md before I implement the claim lock
 Agent: (calls two providers in parallel, read-only)
 
-PANEL (2/2 ok — codex-astra=ADJUST, carbon=PROCEED)
+PANEL (2/2 ok — codex-astra=ADJUST, neon=PROCEED)
 
-=== [1/2] codex-astra (codex:gpt-6.2-astra · 14210 ms · verdict=ADJUST) ===
+=== [1/2] codex-astra (codex:gpt-6.3-astra · 14210 ms · verdict=ADJUST) ===
 VERDICT: ADJUST. The claim lock can outlive its owner.
 FINDINGS:
 - [blocks] [DESIGN.md:54] The lock file stays behind when SIGKILL hits the parent before the timeout exit path runs.
@@ -52,8 +52,12 @@ summon doctor
 | Role | Example | Result |
 | --- | --- | --- |
 | `oracle` | `/summon Check DESIGN.md for failure modes` | One reasoning model challenges your plan or debugging loop. |
-| `critic` | `/summon Run critic on DESIGN.md` | Two providers review in parallel and cite `path:line`. |
+| `review` | `/summon Review my diff before commit` | Single cross-family advisor checks a diff for regressions. |
+| `critic` | `/summon Run critic on DESIGN.md` | Two distinct providers review in parallel and cite `path:line`. |
 | `prose` | `/summon Polish README.md` | Tightens structure and wording. |
+| `computer-use` | `/summon Check AppleScript focus races` | Checks GUI/browser focus races, scaling, and selectors. |
+
+Run `summon routes` (or see `config.example.toml`) for the full advisor roster and fallback chains.
 
 ## What the Advisor Sees
 
@@ -76,7 +80,7 @@ summon keeps an append-only ledger so you can see where reviews helped and where
 
 - Each consultation row stores the question, one advisor's answer, and the checked-out `head_sha` when available.
 - `summon log --errors` shows failed and timed-out calls with their recorded error messages.
-- `summon log --stats` shows counts by advisor, median time for successful calls, and how many successful calls still lack a rating.
+- `summon log --stats` shows counts, median successful duration, and `useful`/`noise` rates by advisor (with `(route, model, effort)` breakdown).
 - `summon rate <advice_id> useful|noise` marks whether advice changed what was done.
 - `summon miss "<what happened>"` records a review that should have happened.
 - `summon log --failures` lists noise-rated advice and recorded misses.
@@ -86,16 +90,17 @@ summon keeps an append-only ledger so you can see where reviews helped and where
 High-ROI knobs from [config.example.toml](config.example.toml) (`~/.config/summon/config.toml` overrides defaults):
 
 ```toml
-[advisors.fable]
+[advisors.opus]
 runner = "claude"
-model = "fable"
-skip_callers = []                 # let Claude (e.g. Opus) summon Fable
-skip_models = ["*fable*"]         # never self-advise when --model-hint matches
+model = "opus"
+effort = "high"
+skip_callers = []                 # let Sonnet/Fable callers still summon Opus
+skip_models = ["*opus*"]          # never self-advise when --model-hint matches
 
 [[routes]]
 name = "critic"
-advisors = ["codex-astra", "carbon"]
-fanout = 2                        # parallel two-provider panel
+advisors = ["codex-astra", "neon", "opus"]
+fanout = 2                        # parallel two-provider panel (distinct runners)
 ```
 
 ## Limitations
