@@ -1,4 +1,4 @@
-# SPEC.md — `summon` v0.6 Specification
+# SPEC.md — `summon` v0.7 Specification
 
 ## 1. Overview and Environment Variables
 
