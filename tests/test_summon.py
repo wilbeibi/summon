@@ -184,6 +184,80 @@ fanout = 2
         fallback = resolve_route(claude_only, RoutingContext(caller="human", explicit_topic="panel"))
         self.assertEqual(fallback.advisor_ids, ("opus", "fable"))
 
+    def test_route_advisors_are_not_displaced_by_defaults_on_fanout(self) -> None:
+        cfg = parse_config(
+            """\
+version = 1
+[defaults]
+advisors = ["opus", "codex-astra", "neon"]
+[advisors.opus]
+runner = "claude"
+model = "opus"
+skip_models = ["*opus*"]
+[advisors.fable]
+runner = "claude"
+model = "fable"
+skip_models = ["*fable*"]
+[advisors.codex-astra]
+runner = "codex"
+model = "gpt-6.3-astra"
+skip_callers = ["codex"]
+[advisors.neon]
+runner = "agy"
+model = "gemini-4-neon"
+skip_callers = ["agy"]
+[[routes]]
+name = "claude-panel"
+advisors = ["opus", "fable"]
+fanout = 2
+"""
+        )
+        same_runner = resolve_route(cfg, RoutingContext(caller="human", explicit_topic="claude-panel"))
+        self.assertEqual(same_runner.advisor_ids, ("opus", "fable"))
+        from_codex = resolve_route(cfg, RoutingContext(caller="codex", explicit_topic="claude-panel"))
+        self.assertEqual(from_codex.advisor_ids, ("opus", "fable"))
+
+        # Spill into defaults only when a route advisor is self-excluded and the route cannot fill fanout.
+        spilled = resolve_route(
+            cfg, RoutingContext(caller="claude", caller_model="claude-opus-5-6", explicit_topic="claude-panel")
+        )
+        self.assertEqual(spilled.advisor_ids, ("fable", "codex-astra"))
+        self.assertIn("opus", spilled.skipped)
+
+    def test_skipped_lists_only_advisors_evaluated_before_fanout_is_filled(self) -> None:
+        cfg = parse_config(
+            """\
+version = 1
+[defaults]
+advisors = ["opus", "codex-astra", "neon"]
+[advisors.opus]
+runner = "claude"
+model = "opus"
+[advisors.codex-astra]
+runner = "codex"
+model = "gpt-6.3-astra"
+skip_callers = ["codex"]
+[advisors.neon]
+runner = "agy"
+model = "gemini-4-neon"
+skip_callers = ["agy"]
+[[routes]]
+name = "oracle"
+advisors = ["opus", "neon", "codex-astra"]
+fanout = 1
+[[routes]]
+name = "opus-only"
+advisors = ["opus"]
+fanout = 1
+"""
+        )
+        oracle = resolve_route(cfg, RoutingContext(caller="codex", explicit_topic="oracle"))
+        self.assertEqual(oracle.advisor_ids, ("opus",))
+        self.assertEqual(oracle.skipped, ())
+        opus_only = resolve_route(cfg, RoutingContext(caller="codex", explicit_topic="opus-only"))
+        self.assertEqual(opus_only.advisor_ids, ("opus",))
+        self.assertEqual(opus_only.skipped, ())
+
     def test_effort_override_and_validation(self) -> None:
         cfg = parse_config(
             """\
@@ -249,14 +323,25 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
             denied = json.loads(a_argv[a_argv.index("--settings") + 1])["permissions"]["deny"]
             self.assertEqual(set(denied), {"command(*)", "write_file(/)", "read_file(/)"})
 
-            # Codex passes "max" effort through without clamping to "high".
+            # Unverified efforts clamp per runner so a panel-wide --effort cannot break a CLI.
             max_cfg = parse_config(
-                '[defaults]\nadvisors = ["astra"]\n[advisors.astra]\nrunner="codex"\nmodel="gpt-6.3-astra"\neffort="max"\n'
+                '[defaults]\nadvisors = ["astra"]\n'
+                '[advisors.astra]\nrunner="codex"\nmodel="gpt-6.3-astra"\neffort="max"\n'
+                '[advisors.opus]\nrunner="claude"\nmodel="opus"\neffort="xhigh"\n'
+                '[advisors.neon]\nrunner="agy"\nmodel="gemini-4-neon"\neffort="max"\n'
             )
             x_argv, _, _ = get_adapter("codex").build_command(
                 max_cfg.advisors["astra"], "SYS", "BUNDLE", "/tmp", 60
             )
-            self.assertEqual(x_argv[x_argv.index("--effort") + 1], "max")
+            self.assertEqual(x_argv[x_argv.index("--effort") + 1], "high")
+            c_argv, _, _ = get_adapter("claude").build_command(
+                max_cfg.advisors["opus"], "SYS", "BUNDLE", "/tmp", 60
+            )
+            self.assertEqual(c_argv[c_argv.index("--effort") + 1], "high")
+            a_max, _, _ = get_adapter("agy").build_command(
+                max_cfg.advisors["neon"], "SYS", "BUNDLE", "/tmp", 60
+            )
+            self.assertEqual(a_max[a_max.index("--effort") + 1], "high")
         finally:
             if old_key is None:
                 os.environ.pop("ANTHROPIC_API_KEY", None)
@@ -853,6 +938,39 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
             )
             self.assertEqual(json.loads(fallback_env.stdout)["advisors"], ["neon"])
 
+            # SUMMON_CALLER_MODEL applies with explicit --caller even outside Claude Code, and beats ANTHROPIC_MODEL.
+            env_outside = _clean_env(
+                SUMMON_CONFIG_DIR=tmp,
+                SUMMON_STATE_DIR=tmp,
+                SUMMON_CALLER_MODEL="claude-opus-5-6",
+            )
+            outside = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "review", "--dry-run", "--caller", "claude", "--topic", "oracle", "check"],
+                capture_output=True, text=True, env=env_outside, check=True,
+            )
+            got_outside = json.loads(outside.stdout)
+            self.assertEqual((got_outside["caller"], got_outside["caller_model"], got_outside["advisors"]), ("claude", "claude-opus-5-6", ["neon"]))
+
+            env_override = _clean_env(
+                SUMMON_CONFIG_DIR=tmp,
+                SUMMON_STATE_DIR=tmp,
+                CLAUDECODE="1",
+                ANTHROPIC_MODEL="claude-opus-5-6",
+                SUMMON_CALLER_MODEL="claude-sonnet-5-6",
+            )
+            overridden = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "review", "--dry-run", "--topic", "oracle", "check"],
+                capture_output=True, text=True, env=env_override, check=True,
+            )
+            got_override = json.loads(overridden.stdout)
+            self.assertEqual((got_override["caller_model"], got_override["advisors"]), ("claude-sonnet-5-6", ["opus"]))
+
+            hinted = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "review", "--dry-run", "--topic", "oracle", "--model-hint", "claude-opus-5-6", "check"],
+                capture_output=True, text=True, env=env_override, check=True,
+            )
+            self.assertEqual(json.loads(hinted.stdout)["advisors"], ["neon"])
+
             # Missing --model-hint and no env model emits a stderr note when skip_models cannot be checked.
             env_claude_no_model = _clean_env(SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=tmp, CLAUDECODE="1")
             no_hint = subprocess.run(
@@ -980,6 +1098,24 @@ keywords = ["ablation"]
                     checks = {c["check"]: c for c in json.loads(run.stdout)["checks"]}
                     self.assertEqual(checks["agy_models"]["ok"], want_ok, checks["agy_models"])
                     self.assertEqual(run.returncode, 0 if want_ok else 1)
+
+            neon_cfg = tmp_path / "neon.toml"
+            neon_cfg.write_text(
+                '[defaults]\nadvisors = ["neon"]\n[advisors.neon]\nrunner = "agy"\nmodel = "gemini-4-neon"\neffort = "xhigh"\n',
+                encoding="utf-8",
+            )
+            (fake_bin / "agy").write_text(
+                "#!/bin/sh\nprintf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\n'\n",
+                encoding="utf-8",
+            )
+            missing_tier = subprocess.run(
+                [sys.executable, BIN_SUMMON, "--json", "--config", str(neon_cfg), "doctor"],
+                capture_output=True, text=True, env=env,
+            )
+            neon_check = {c["check"]: c for c in json.loads(missing_tier.stdout)["checks"]}["agy_models"]
+            self.assertFalse(neon_check["ok"], neon_check)
+            self.assertIn("gemini-4-neon@xhigh", neon_check["detail"])
+            self.assertEqual(missing_tier.returncode, 1)
 
     def test_doctor_fails_when_agy_is_signed_out(self) -> None:
         signed_in = json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [

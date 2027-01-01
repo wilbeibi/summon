@@ -21,7 +21,7 @@ Pass `--model-hint <active-model>` (REQUIRED from multi-model CLIs like Claude C
 summon review --topic oracle --model-hint <active-model> --plan PLAN.md "Check invariants and edge cases"
 git diff origin/main...HEAD > /tmp/change.diff
 summon review --topic review --model-hint <active-model> --plan /tmp/change.diff --with-tools "Which callers break?"
-summon review --topic critic --model-hint <active-model> --stream --effort xhigh "Stress-test failure paths"
+summon review --topic critic --model-hint <active-model> --stream "Stress-test failure paths"
 ```
 
 - `--plan` turns repo tools off; add `--with-tools` to let the advisor read the repository. Claude and Antigravity advisors cannot run `git`, so pass diffs via `--plan`.

@@ -63,20 +63,28 @@ def _is_self_excluded(advisor: AdvisorSpec, caller: str, caller_model: str) -> b
     return False
 
 
-def _pick_advisors(
-    candidates: tuple[str, ...],
+def _runner_count(config: Config, advisor_ids: list[str]) -> int:
+    return len({config.advisors[adv_id].runner for adv_id in advisor_ids})
+
+
+def _collect_eligible(
+    advisor_ids: tuple[str, ...] | list[str],
     config: Config,
     caller: str,
     caller_model: str,
-    fanout: int = 1,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Select up to `fanout` advisors, skipping the caller's own family and preferring distinct providers."""
+    seen_backends: set[tuple[str, str]],
+    skipped_self: list[str],
+    *,
+    stop_when: object = None,
+    already: list[str] | None = None,
+) -> list[str]:
+    """Append eligible advisors from `advisor_ids`, recording self-exclusions actually evaluated."""
     eligible: list[str] = []
-    seen_backends: set[tuple[str, str]] = set()
-    skipped_self: list[str] = []
-
-    pool = list(candidates) + [a for a in config.default_advisors if a not in candidates]
-    for adv_id in pool:
+    prior = already or []
+    for adv_id in advisor_ids:
+        combined = prior + eligible
+        if callable(stop_when) and stop_when(combined):
+            break
         spec = config.advisors[adv_id]
         backend_key = (spec.runner, spec.model)
         if backend_key in seen_backends:
@@ -87,30 +95,71 @@ def _pick_advisors(
             continue
         eligible.append(adv_id)
         seen_backends.add(backend_key)
+    return eligible
 
-    if not eligible:
-        return (candidates[0],), tuple(skipped_self)
 
+def _select_panel(config: Config, route_eligible: list[str], default_eligible: list[str], fanout: int) -> list[str]:
+    """Fill `fanout` from the route first, preferring distinct runners, then spill into defaults."""
     selected: list[str] = []
     if fanout > 1:
         seen_runners: set[str] = set()
-        for adv_id in eligible:
+        for pool in (route_eligible, default_eligible):
+            for adv_id in pool:
+                if len(selected) >= fanout:
+                    return selected
+                runner = config.advisors[adv_id].runner
+                if runner in seen_runners:
+                    continue
+                selected.append(adv_id)
+                seen_runners.add(runner)
+    for pool in (route_eligible, default_eligible):
+        for adv_id in pool:
             if len(selected) >= fanout:
-                break
-            runner = config.advisors[adv_id].runner
-            if runner in seen_runners:
-                continue
-            selected.append(adv_id)
-            seen_runners.add(runner)
+                return selected
+            if adv_id not in selected:
+                selected.append(adv_id)
+    return selected
 
-    # Safe fallback: fill remaining slots with distinct (runner, model) pairs if fewer distinct runners exist.
-    for adv_id in eligible:
-        if len(selected) >= fanout:
-            break
-        if adv_id not in selected:
-            selected.append(adv_id)
 
-    return tuple(selected), tuple(skipped_self)
+def _pick_advisors(
+    candidates: tuple[str, ...],
+    config: Config,
+    caller: str,
+    caller_model: str,
+    fanout: int = 1,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Select up to `fanout` advisors from the route, spilling to defaults only when the route cannot fill."""
+    seen_backends: set[tuple[str, str]] = set()
+    skipped_self: list[str] = []
+    route_stop = (lambda ids: len(ids) >= 1) if fanout == 1 else None
+    route_eligible = _collect_eligible(
+        candidates, config, caller, caller_model, seen_backends, skipped_self, stop_when=route_stop
+    )
+
+    default_eligible: list[str] = []
+    if len(route_eligible) < fanout:
+        defaults = [adv_id for adv_id in config.default_advisors if adv_id not in candidates]
+
+        def defaults_done(combined: list[str]) -> bool:
+            if len(combined) < fanout:
+                return False
+            return fanout == 1 or _runner_count(config, combined) >= fanout
+
+        default_eligible = _collect_eligible(
+            defaults,
+            config,
+            caller,
+            caller_model,
+            seen_backends,
+            skipped_self,
+            stop_when=defaults_done,
+            already=route_eligible,
+        )
+
+    eligible = route_eligible + default_eligible
+    if not eligible:
+        return (candidates[0],), tuple(skipped_self)
+    return tuple(_select_panel(config, route_eligible, default_eligible, fanout)), tuple(skipped_self)
 
 
 def _require_route(topic: str, config: Config) -> RouteSpec:

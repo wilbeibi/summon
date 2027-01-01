@@ -16,6 +16,23 @@ from .config import AdvisorSpec
 
 _AGY_SIGNED_OUT_RE = re.compile(r"please (?:sign|log) in|not (?:signed|logged) in", re.IGNORECASE)
 
+# Efforts each CLI may receive. Values outside the set clamp to "high".
+# codex: original allowlist; "max" was never verified and stays clamped.
+# claude: "xhigh"/"max" are unverified, so a panel-wide --effort cannot break claude:opus.
+# agy: "xhigh" is the built-in neon default; doctor checks that `agy models` offers model-effort.
+_RUNNER_EFFORTS = {
+    "claude": frozenset({"low", "medium", "high"}),
+    "codex": frozenset({"low", "medium", "high", "xhigh"}),
+    "agy": frozenset({"low", "medium", "high", "xhigh"}),
+}
+
+
+def cli_effort(runner: str, effort: str) -> str:
+    allowed = _RUNNER_EFFORTS.get(runner)
+    if allowed is None or effort in allowed:
+        return effort
+    return "high"
+
 
 @dataclass(frozen=True)
 class DoctorCheck:
@@ -72,8 +89,8 @@ class HarnessAdapter:
     def check_health(self, *, strict: bool) -> tuple[DoctorCheck, bool]:
         raise NotImplementedError
 
-    def check_models(self, models: set[str]) -> DoctorCheck | None:
-        """Confirm configured model names exist, for CLIs that can list them; None means no list to check."""
+    def check_models(self, advisors: tuple[AdvisorSpec, ...]) -> DoctorCheck | None:
+        """Confirm configured models exist, for CLIs that can list them; None means no list to check."""
         return None
 
     def contract_prefix(self, *, head_sha: str = "", no_tools: bool = False) -> str:
@@ -156,7 +173,7 @@ class ClaudeAdapter(HarnessAdapter):
             self.find_bin(),
             "-p",
             "--model", advisor.model,
-            "--effort", advisor.effort,
+            "--effort", cli_effort(self.name, advisor.effort),
             "--no-session-persistence",
             "--disable-slash-commands",
             "--tools", tools_arg,
@@ -230,7 +247,7 @@ class CodexAdapter(HarnessAdapter):
             "--disable", "plugins",
             "--disable", "apps",
             "-c", 'approval_policy="never"',
-            "--effort", advisor.effort,
+            "--effort", cli_effort(self.name, advisor.effort),
             "-C", cwd or os.getcwd(),
             "-m", advisor.model,
         ]
@@ -279,7 +296,7 @@ class AgyAdapter(HarnessAdapter):
         # Exit 0 with an unknown shape means the output format changed, not that the user signed out.
         return DoctorCheck("agy_auth", True, f"signed in; {quota}" if quota else "could not check: `agy usage` output not recognized"), True
 
-    def check_models(self, models: set[str]) -> DoctorCheck | None:
+    def check_models(self, advisors: tuple[AdvisorSpec, ...]) -> DoctorCheck | None:
         try:
             proc = subprocess.run([self.find_bin(), "models"], capture_output=True, text=True, timeout=20)
         except Exception as exc:
@@ -289,13 +306,24 @@ class AgyAdapter(HarnessAdapter):
         listed = {line.split("\t")[0].strip() for line in proc.stdout.splitlines() if "\t" in line}
         if proc.returncode != 0 or not listed:
             return DoctorCheck("agy_models", True, "could not check: `agy models` listed nothing")
-        unknown = sorted(m for m in models if not any(i == m or i.startswith(m + "-") for i in listed))
-        if unknown:
+        missing: list[str] = []
+        offered: list[str] = []
+        for spec in advisors:
+            effort = cli_effort(self.name, spec.effort)
+            label = f"{spec.model}@{effort}"
+            if spec.model in listed or f"{spec.model}-{effort}" in listed:
+                offered.append(label)
+                continue
+            # A bare family match used to accept any effort. Require the effort tier when
+            # `agy models` lists effort-suffixed ids for this family.
+            family_listed = any(item == spec.model or item.startswith(spec.model + "-") for item in listed)
+            missing.append(label if family_listed else spec.model)
+        if missing:
             return DoctorCheck(
-                "agy_models", False, f"not offered by agy: {', '.join(unknown)}",
-                fix="Pick a model from `agy models` and update config.toml.",
+                "agy_models", False, f"not offered by agy: {', '.join(sorted(set(missing)))}",
+                fix="Pick a model and effort from `agy models` and update config.toml.",
             )
-        return DoctorCheck("agy_models", True, f"agy offers {', '.join(sorted(models))}")
+        return DoctorCheck("agy_models", True, f"agy offers {', '.join(sorted(set(offered)))}")
 
     def contract_prefix(self, *, head_sha: str = "", no_tools: bool = False) -> str:
         if no_tools:
@@ -327,7 +355,7 @@ class AgyAdapter(HarnessAdapter):
             "--sandbox",
             "--settings", json.dumps({"permissions": {"deny": denied}}),
             "--model", advisor.model,
-            "--effort", advisor.effort,
+            "--effort", cli_effort(self.name, advisor.effort),
             "--print-timeout", f"{max(5, timeout_s)}s",
             "-p", f"{contract}\n\n{bundle}",
         ]
@@ -357,16 +385,8 @@ def get_adapter(name: str) -> HarnessAdapter:
 
 def detect_caller_from_env(cwd_override: str = "") -> CallerIdentity:
     cwd = os.path.abspath(os.path.expanduser(cwd_override)) if cwd_override else os.getcwd()
-    fallback_model = os.environ.get("SUMMON_CALLER_MODEL", "").strip()
     for name in ("agy", "codex", "claude"):
         detected = ADAPTERS[name].detect_caller(cwd)
         if detected is not None:
-            if not detected.caller_model and fallback_model:
-                return CallerIdentity(
-                    caller=detected.caller,
-                    session_id=detected.session_id,
-                    caller_model=fallback_model,
-                    cwd=detected.cwd,
-                )
             return detected
-    return CallerIdentity(caller="human", caller_model=fallback_model, cwd=cwd)
+    return CallerIdentity(caller="human", cwd=cwd)

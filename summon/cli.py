@@ -122,7 +122,11 @@ def _resolve_identity(ns: argparse.Namespace) -> CallerIdentity:
     return CallerIdentity(
         caller=caller,
         session_id=detected.session_id if same_caller else "",
-        caller_model=ns.model_hint.strip() or (detected.caller_model if same_caller else ""),
+        caller_model=(
+            ns.model_hint.strip()
+            or os.environ.get("SUMMON_CALLER_MODEL", "").strip()
+            or (detected.caller_model if same_caller else "")
+        ),
         cwd=os.path.abspath(os.path.expanduser(ns.cwd)) if ns.cwd else detected.cwd,
     )
 
@@ -417,8 +421,8 @@ def _cmd_doctor(ns: argparse.Namespace, config: Config) -> int:
         checks.append(check)
         if ready:
             ready_runners += 1
-            models = {spec.model for spec in config.advisors.values() if spec.runner == runner}
-            if (model_check := ADAPTERS[runner].check_models(models)) is not None:
+            advisors = tuple(spec for spec in config.advisors.values() if spec.runner == runner)
+            if (model_check := ADAPTERS[runner].check_models(advisors)) is not None:
                 checks.append(model_check)
 
     if ready_runners == 0:
@@ -546,7 +550,7 @@ def _cmd_miss(ns: argparse.Namespace, ledger: Ledger) -> int:
     detected = detect_caller_from_env()
     row = ledger.record_miss(
         caller=detected.caller or "human",
-        caller_model=detected.caller_model,
+        caller_model=os.environ.get("SUMMON_CALLER_MODEL", "").strip() or detected.caller_model,
         session_id=detected.session_id,
         cwd=detected.cwd,
         note=note,

@@ -10,6 +10,8 @@
 | `SUMMON_STATE_DIR` | `~/.local/state/summon` | Directory holding `events.jsonl` (falls back to `~/.local/state/advise` if present). |
 | `ADVISE_DEPTH` | unset | Recursion fence. When non-empty (`!= "0"`), `summon review` exits `0` unless `--force`. |
 | `SUMMON_NO_UPDATE_CHECK` | unset | When set, `summon doctor` skips `git fetch` and the commits-behind-upstream report. |
+| `SUMMON_CALLER_MODEL` | unset | Caller model used for `skip_models` when `--model-hint` is omitted. Overrides harness ambient `ANTHROPIC_MODEL`. |
+| `ANTHROPIC_MODEL` | unset | Ambient Claude Code model, used only when the detected caller is `claude` and neither `--model-hint` nor `SUMMON_CALLER_MODEL` is set. |
 
 ---
 
@@ -24,9 +26,9 @@ The loader ignores keys it does not know. Keys from older versions (`[stop_hook]
 ## 3. Routing
 
 1. **Explicit target(s) (`--to a[,b,...]`)**: comma-separated or repeated `--to` selects an ordered advisor set (e.g., `--to opus,codex-astra`). Explicit targets bypass `skip_callers`/`skip_models`. Two targets with the same `runner:model` count once.
-2. **Topic (`--topic <route or alias>`)**: `resolve_route` walks `route.advisors`, then `defaults.advisors`. It skips entries whose `skip_callers` or `skip_models` match the caller (using `--model-hint`, `ANTHROPIC_MODEL`, or `SUMMON_CALLER_MODEL`). When `fanout > 1`, it selects distinct `runner` providers first, falling back to additional distinct `runner:model` pairs only if fewer than `fanout` distinct providers are eligible. If every candidate is self-excluded, it falls back to `route.advisors[0]` and warns on stderr.
+2. **Topic (`--topic <route or alias>`)**: `resolve_route` walks `route.advisors` first. It skips entries whose `skip_callers` or `skip_models` match the caller. Caller model precedence is `--model-hint`, then `SUMMON_CALLER_MODEL`, then ambient `ANTHROPIC_MODEL` when the detected caller is `claude`. When `fanout > 1`, it prefers distinct `runner` providers among the route's eligible advisors and fills any remaining slots from that same route list. It consults `defaults.advisors` only when the route itself has fewer than `fanout` eligible advisors. `skipped` lists only advisors evaluated before the panel was filled. If every candidate is self-excluded, it falls back to `route.advisors[0]` and warns on stderr.
 3. **Neither**: the first eligible advisor from `defaults.advisors`, fanout 1.
-4. **Effort**: `--effort` overrides `advisor.effort`.
+4. **Effort**: `--effort` overrides `advisor.effort`. Each adapter then maps that value onto the efforts its CLI is allowed to receive; see `DESIGN.md` Section 5.
 
 An unknown topic, advisor, or effort exits `2` with suggestions or valid choices.
 
