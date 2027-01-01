@@ -8,7 +8,7 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
-VALID_RUNNERS = frozenset({"codex", "claude", "agy"})
+VALID_RUNNERS = frozenset({"codex", "claude", "agy", "grok"})
 VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # The one timeout default. It guards against a hung advisor; it is not an estimate of how long a
 # review takes, and a review cut off at the cap returns nothing. A config file sets its own value

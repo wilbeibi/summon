@@ -68,7 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_review.add_argument("--model-hint", default="", help="Caller model name for skip_models self-exclusion")
     p_review.add_argument("--cwd", default="", help="Workspace directory to inspect (default: current directory)")
     p_review.add_argument("--no-tools", action="store_true", help="Disable advisor repo tools (single-pass review)")
-    p_review.add_argument("--with-tools", action="store_true", help="Keep read-only repo tools enabled when --plan is passed")
+    p_review.add_argument("--with-tools", action="store_true", help="Keep read-only tools enabled with --plan or enable Grok's X tools")
     p_review.add_argument("--stream", action="store_true", help="Print and log each completed advisor immediately (text only)")
     p_review.add_argument("--timeout", type=int, default=0, help="Override advisor timeout in seconds")
     p_review.add_argument("--dry-run", action="store_true", help="Print resolved route, contract, and bundle without calling an advisor")
@@ -308,7 +308,15 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
         plan_path=plan_path_str,
         no_tools=no_tools,
         timeout_override=ns.timeout,
+        enable_x_tools=ns.with_tools or decision.route_name == "x",
     )
+    advisor_modes = {
+        spec.advisor_id: "no-tools" if req.no_tools_for(spec)
+        else "x-readonly" if spec.runner == "grok" else "repo-readonly"
+        for spec in decision.advisors
+    }
+    modes = set(advisor_modes.values())
+    mode = next(iter(modes)) if len(modes) == 1 else "mixed"
 
     if ns.dry_run:
         bundle, base_contract, contracts = build_bundle_and_contract(req)
@@ -317,7 +325,7 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
         advisor_notes = {
             aid: c.removesuffix(base_contract).strip()
             for aid, c in contracts.items()
-            if c != display_contract and c.endswith(base_contract)
+            if c != display_contract
         }
         if ns.json:
             payload: dict[str, Any] = {
@@ -329,16 +337,17 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
                 "advisors": list(decision.advisor_ids),
                 "efforts": {s.advisor_id: s.effort for s in decision.advisors},
                 "skipped": list(decision.skipped),
-                "no_tools": no_tools,
+                "no_tools": mode == "no-tools",
                 "cwd": identity.cwd,
                 "contract": display_contract,
                 "bundle": bundle,
             }
             if advisor_notes:
                 payload["advisor_notes"] = advisor_notes
+            if any(spec.runner == "grok" for spec in decision.advisors):
+                payload["advisor_modes"] = advisor_modes
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
-            mode = "no-tools" if no_tools else "repo-readonly"
             adv_summary = ",".join(f"{s.advisor_id}@{s.effort}" for s in decision.advisors)
             print(
                 f"# Route: {decision.route_name} ({decision.matched_by}) -> {adv_summary} [{mode}]\n"
@@ -354,7 +363,7 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
         return 0
 
     adv_labels = ", ".join(f"{s.advisor_id}({s.runner}:{s.model}@{s.effort})" for s in decision.advisors)
-    mode_tag = "plan/no-tools" if no_tools else "repo-readonly"
+    mode_tag = "plan/no-tools" if mode == "no-tools" and plan_path_str else mode
     _eprint(
         f"[summon] route={decision.route_name} ({decision.matched_by}) -> [{adv_labels}] mode={mode_tag} cwd={identity.cwd}",
         quiet=ns.quiet,
@@ -431,7 +440,7 @@ def _cmd_doctor(ns: argparse.Namespace, config: Config) -> int:
                 "advisors_ready",
                 False,
                 "no configured advisor CLI is installed and authenticated",
-                fix="Install and sign in to at least one supported CLI (`claude`, `codex`, or `agy`).",
+                fix="Install and sign in to at least one supported CLI (`claude`, `codex`, `agy`, or `grok`).",
             )
         )
 

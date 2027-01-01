@@ -62,6 +62,10 @@ class ConsultRequest:
     plan_path: str = ""
     no_tools: bool = False
     timeout_override: int = 0
+    enable_x_tools: bool = False
+
+    def no_tools_for(self, spec: AdvisorSpec) -> bool:
+        return self.no_tools or (spec.runner == "grok" and not self.enable_x_tools)
 
 
 def parse_verdict(text: str) -> str | None:
@@ -181,7 +185,7 @@ def run_advisor(
     if adapter.uses_output_file:
         fd, tmp_out = tempfile.mkstemp(prefix=f"{aid}_{adapter.name}_", suffix=".txt")
         os.close(fd)
-    if adapter.use_scratch_cwd_on_no_tools and no_tools:
+    if adapter.use_scratch_cwd or (adapter.use_scratch_cwd_on_no_tools and no_tools):
         scratch_cwd = tempfile.mkdtemp(prefix=f"{aid}_{adapter.name}_empty_")
 
     exec_cwd = scratch_cwd or cwd
@@ -324,7 +328,7 @@ def _run_advisors(
     def _call_one(idx: int, spec: AdvisorSpec) -> tuple[int, AdvisorSpec, AdvisorResult]:
         timeout = req.timeout_override if req.timeout_override > 0 else spec.timeout_seconds
         return idx, spec, run_advisor(
-            spec, contracts[spec.advisor_id], bundle, req.identity.cwd, timeout, no_tools=req.no_tools
+            spec, contracts[spec.advisor_id], bundle, req.identity.cwd, timeout, no_tools=req.no_tools_for(spec)
         )
 
     if len(advisors) == 1 and on_wait is None:
@@ -363,6 +367,12 @@ def build_bundle_and_contract(req: ConsultRequest, head_sha: str | None = None) 
         spec.advisor_id: f"{get_adapter(spec.runner).contract_prefix(head_sha=head, no_tools=req.no_tools)}{base_contract}"
         for spec in req.decision.advisors
     }
+    for spec in req.decision.advisors:
+        if spec.runner == "grok":
+            no_tools = req.no_tools_for(spec)
+            contracts[spec.advisor_id] = build_advisor_contract(
+                req.decision.focus, no_tools=no_tools, x_tools=not no_tools,
+            )
     _require_prompt_fits(req, bundle, contracts)
     return bundle, base_contract, contracts
 
@@ -426,7 +436,7 @@ def execute_consultation(
             runner=spec.runner,
             advisor_model=spec.model,
             advisor_effort=spec.effort,
-            no_tools=req.no_tools,
+            no_tools=req.no_tools_for(spec),
             plan_path=req.plan_path,
             question=req.question,
             status=res.status,

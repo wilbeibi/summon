@@ -63,7 +63,7 @@ Run `summon routes` (or see `config.example.toml`) for the full advisor roster a
 
 Each review includes your question and the optional `--plan` file. When Antigravity can read the repository, it also receives the starting Git commit ID. It never reads your session transcript or sends `git status`.
 
-The advisor can still read files in the workspace (`--cwd`, default: the current directory) unless you pass `--plan` or `--no-tools`. Claude and Antigravity advisors cannot run commands, so pass committed changes as a file:
+Repository advisors can still read files in the workspace (`--cwd`, default: the current directory) unless you pass `--plan` or `--no-tools`. Claude and Antigravity advisors cannot run commands, so pass committed changes as a file:
 
 ```bash
 git diff origin/main...HEAD > /tmp/change.diff
@@ -102,6 +102,8 @@ name = "critic"
 advisors = ["codex-astra", "neon", "opus"]
 fanout = 2                        # parallel two-provider panel (distinct runners)
 ```
+
+To use Grok with a grok.com subscription, add an advisor with `runner = "grok"`, run `grok login`, and check it with `summon doctor`. The advisor starts in an empty workspace and uses the question and any attached plan. An X route named `x` enables X search for that advisor. For a direct call, use `summon review --to grok --with-tools "Find relevant public X posts"` when the advisor ID is `grok`. A plan attachment requires explicit `--with-tools`, and `--no-tools` always takes priority.
 
 ## Limitations
 

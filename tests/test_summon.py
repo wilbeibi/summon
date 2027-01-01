@@ -779,6 +779,49 @@ class ParallelPanelTests(unittest.TestCase):
 
 
 class CliAndDoctorBoundaryTests(unittest.TestCase):
+    def test_grok_x_tools_require_opt_in_and_respect_no_tools(self) -> None:
+        cases = (
+            (("--to", "grok"), False),
+            (("--to", "grok", "--with-tools"), True),
+            (("--topic", "twitter"), True),
+            (("--topic", "x", "--no-tools", "--with-tools"), False),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config.toml").write_text(
+                'version = 1\n[defaults]\nadvisors = ["grok"]\n'
+                '[advisors.grok]\nrunner = "grok"\nmodel = "grok-4.7"\n'
+                '[[routes]]\nname = "x"\naliases = ["twitter"]\nadvisors = ["grok"]\n',
+                encoding="utf-8",
+            )
+            capture = root / "grok-args.json"
+            grok = root / "grok"
+            grok.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                f"with open({str(capture)!r}, 'w') as file:\n"
+                "    json.dump({'argv': sys.argv, 'cwd': os.getcwd()}, file)\n"
+                "print('VERDICT: PROCEED')\n",
+                encoding="utf-8",
+            )
+            grok.chmod(0o755)
+            env = _clean_env(
+                HOME=tmp, PATH=f"{tmp}:/usr/bin:/bin", SUMMON_CONFIG_DIR=tmp, SUMMON_STATE_DIR=str(root / "state"),
+            )
+            for flags, x_tools in cases:
+                with self.subTest(flags=flags):
+                    run = subprocess.run(
+                        [sys.executable, BIN_SUMMON, "review", *flags, "Check X"],
+                        capture_output=True, text=True, env=env, cwd=tmp, timeout=10,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    call = json.loads(capture.read_text(encoding="utf-8"))
+                    argv = call["argv"]
+                    self.assertEqual(argv[argv.index("--tools") + 1], "x_search")
+                    denied = argv[argv.index("--disallowed-tools") + 1].split(",")
+                    self.assertEqual("x_search" not in denied, x_tools)
+                    self.assertNotEqual(Path(call["cwd"]).resolve(), root.resolve())
+
     def test_empty_request_is_rejected(self) -> None:
         # Oracle: SPEC.md Section 5.1 (a review with neither a question nor --plan exits 2).
         with tempfile.TemporaryDirectory() as tmp:

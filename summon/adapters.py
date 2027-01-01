@@ -1,4 +1,4 @@
-"""Per-CLI advisor adapters (`claude`, `codex`, `agy`) for read-only invocation, auth, and env caller detection."""
+"""Per-CLI advisor adapters for read-only invocation, auth, and env caller detection."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 from typing import Any
 
 from .bundle import CallerIdentity
@@ -22,7 +23,16 @@ _AGY_SIGNED_OUT_RE = re.compile(r"please (?:sign|log) in|not (?:signed|logged) i
 # keeps neon at its highest tier on panel-wide --effort max while doctor still catches missing tiers.
 _RUNNER_EFFORT_CLAMP = {
     ("agy", "max"): "xhigh",
+    ("grok", "xhigh"): "high",
+    ("grok", "max"): "high",
 }
+
+_GROK_LOCAL_TOOLS = (
+    "run_terminal_cmd,read_file,search_replace,write,list_dir,grep,kill_task,"
+    "get_task_output,todo_write,monitor,search_tool,use_tool,workflow,enter_plan_mode,"
+    "exit_plan_mode,ask_user_question,send_feedback,web_fetch,image_gen,image_edit,"
+    "image_to_video,reference_to_video,scheduler_create,scheduler_delete,scheduler_list,Agent"
+)
 
 
 def cli_effort(runner: str, effort: str) -> str:
@@ -73,6 +83,7 @@ class HarnessAdapter:
 
     name: str = ""
     uses_output_file: bool = False
+    use_scratch_cwd: bool = False
     use_scratch_cwd_on_no_tools: bool = False
     # Whole prompt in UTF-8 bytes, which track tokens across languages better than characters do.
     # The largest size claude and codex were seen to read to the end.
@@ -363,12 +374,84 @@ class AgyAdapter(HarnessAdapter):
         return CallerIdentity(caller="agy", session_id=agy_cid, cwd=cwd)
 
 
+class GrokAdapter(HarnessAdapter):
+    name = "grok"
+    use_scratch_cwd = True
+
+    def find_bin(self) -> str:
+        return shutil.which("grok", path=child_env()["PATH"]) or "/opt/homebrew/bin/grok"
+
+    def _env(self, cwd: str) -> dict[str, str]:
+        env = child_env()
+        home = Path(env.get("GROK_HOME") or Path.home() / ".grok").expanduser()
+        auth = Path(env.get("GROK_AUTH_PATH") or home / "auth.json").expanduser().resolve()
+        for key in ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_AUTH", "GROK_DEPLOYMENT_KEY",
+                    "GROK_ALPHA_TEST_KEY", "GROK_CONFIG", "GROK_CONFIG_PATH"):
+            env.pop(key, None)
+        for vendor in ("CLAUDE", "CURSOR"):
+            for feature in ("SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS"):
+                env[f"GROK_{vendor}_{feature}_ENABLED"] = "0"
+        env.update(
+            GROK_HOME=cwd, GROK_AUTH_PATH=str(auth), GROK_MEMORY="0", GROK_SUBAGENTS="0",
+            GROK_MANAGED_MCPS_ENABLED="0", GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED="0", NO_COLOR="1",
+        )
+        return env
+
+    def _models(self) -> str:
+        with tempfile.TemporaryDirectory(prefix="summon_grok_") as cwd:
+            proc = subprocess.run(
+                [self.find_bin(), "models"], cwd=cwd, env=self._env(cwd),
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+        return proc.stdout
+
+    def check_health(self, *, strict: bool) -> tuple[DoctorCheck, bool]:
+        if not os.path.isfile(self.find_bin()):
+            return self._missing_bin_check("grok_bin", "Grok CLI", strict=strict)
+        try:
+            ready = "logged in with grok.com" in self._models().lower()
+        except (OSError, subprocess.SubprocessError):
+            ready = False
+        detail = "logged in with grok.com" if ready else "could not verify grok.com login"
+        return DoctorCheck("grok_auth", ready, detail, fix="" if ready else "Run `grok login`."), ready
+
+    def check_models(self, advisors: tuple[AdvisorSpec, ...]) -> DoctorCheck:
+        try:
+            models = set(re.findall(r"^\s+[-*]\s+(\S+)", self._models(), re.MULTILINE))
+        except (OSError, subprocess.SubprocessError):
+            models = set()
+        missing = sorted({spec.model for spec in advisors} - models)
+        detail = f"models unavailable: {', '.join(missing)}" if missing else "configured models available"
+        return DoctorCheck("grok_models", not missing, detail, fix="Check `grok models`." if missing else "")
+
+    def build_command(
+        self,
+        advisor: AdvisorSpec,
+        contract: str,
+        bundle: str,
+        cwd: str,
+        timeout_s: int,
+        *,
+        no_tools: bool = False,
+        output_file: str | None = None,
+    ) -> tuple[list[str], str | None, dict[str, str]]:
+        denied = _GROK_LOCAL_TOOLS + (",x_search" if no_tools else "")
+        argv = [
+            self.find_bin(), "--no-subagents", "--no-memory", "--permission-mode", "plan",
+            "--model", advisor.model, "--reasoning-effort", cli_effort(self.name, advisor.effort),
+            "--tools", "x_search", "--disallowed-tools", denied, "--max-turns", "8",
+            "--output-format", "plain", "--system-prompt", contract, "-p", "-",
+        ]
+        return argv, bundle, self._env(cwd)
+
+
 ADAPTERS: dict[str, HarnessAdapter] = {
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
     "agy": AgyAdapter(),
+    "grok": GrokAdapter(),
 }
-RUNNER_ORDER = ("claude", "codex", "agy")
+RUNNER_ORDER = ("claude", "codex", "agy", "grok")
 
 
 def get_adapter(name: str) -> HarnessAdapter:
