@@ -28,6 +28,14 @@ class DoctorCheck:
         return {"check": self.check, "ok": self.ok, "detail": self.detail, "fix": self.fix}
 
 
+def _first_env(*names: str) -> str:
+    for name in names:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
+    return ""
+
+
 def child_env(*, strip_anthropic_key: bool = False) -> dict[str, str]:
     env = dict(os.environ)
     env["ADVISE_DEPTH"] = "1"
@@ -171,6 +179,7 @@ class ClaudeAdapter(HarnessAdapter):
             return CallerIdentity(
                 caller="claude",
                 session_id=os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip(),
+                caller_model=_first_env("CLAUDE_MODEL", "ANTHROPIC_MODEL", "SUMMON_CALLER_MODEL"),
                 cwd=cwd,
             )
         return None
@@ -215,7 +224,6 @@ class CodexAdapter(HarnessAdapter):
         no_tools: bool = False,
         output_file: str | None = None,
     ) -> tuple[list[str], str | None, dict[str, str]]:
-        codex_effort = advisor.effort if advisor.effort in ("low", "medium", "high", "xhigh") else "high"
         argv = [
             self.find_bin(),
             "exec",
@@ -230,7 +238,7 @@ class CodexAdapter(HarnessAdapter):
             "--disable", "plugins",
             "--disable", "apps",
             "-c", 'approval_policy="never"',
-            "--effort", codex_effort,
+            "--effort", advisor.effort,
             "-C", cwd or os.getcwd(),
             "-m", advisor.model,
         ]
@@ -243,7 +251,12 @@ class CodexAdapter(HarnessAdapter):
         codex_tid = os.environ.get("CODEX_THREAD_ID", "").strip()
         if not codex_tid:
             return None
-        return CallerIdentity(caller="codex", session_id=codex_tid, cwd=cwd)
+        return CallerIdentity(
+            caller="codex",
+            session_id=codex_tid,
+            caller_model=_first_env("CODEX_MODEL", "OPENAI_MODEL", "SUMMON_CALLER_MODEL"),
+            cwd=cwd,
+        )
 
 
 class AgyAdapter(HarnessAdapter):
@@ -337,7 +350,12 @@ class AgyAdapter(HarnessAdapter):
         agy_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
         if not agy_cid:
             return None
-        return CallerIdentity(caller="agy", session_id=agy_cid, cwd=cwd)
+        return CallerIdentity(
+            caller="agy",
+            session_id=agy_cid,
+            caller_model=_first_env("ANTIGRAVITY_MODEL", "AGY_MODEL", "GEMINI_MODEL", "SUMMON_CALLER_MODEL"),
+            cwd=cwd,
+        )
 
 
 ADAPTERS: dict[str, HarnessAdapter] = {
@@ -361,4 +379,4 @@ def detect_caller_from_env(cwd_override: str = "") -> CallerIdentity:
         detected = ADAPTERS[name].detect_caller(cwd)
         if detected is not None:
             return detected
-    return CallerIdentity(caller="human", cwd=cwd)
+    return CallerIdentity(caller="human", caller_model=_first_env("SUMMON_CALLER_MODEL"), cwd=cwd)

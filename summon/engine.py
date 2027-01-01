@@ -425,6 +425,7 @@ def execute_consultation(
             advisor=spec.advisor_id,
             runner=spec.runner,
             advisor_model=spec.model,
+            advisor_effort=spec.effort,
             no_tools=req.no_tools,
             plan_path=req.plan_path,
             question=req.question,

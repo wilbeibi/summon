@@ -15,7 +15,23 @@ DEFAULT_CONFIG_TOML = """\
 version = 1
 
 [defaults]
-advisors = ["fable", "codex-astra", "carbon"]
+advisors = ["opus", "codex-astra", "neon"]
+timeout_seconds = 120
+
+[advisors.opus]
+runner = "claude"
+model = "opus"
+effort = "high"
+skip_callers = []
+skip_models = ["*opus*"]
+timeout_seconds = 240
+
+[advisors.sonnet]
+runner = "claude"
+model = "sonnet"
+effort = "medium"
+skip_callers = []
+skip_models = ["*sonnet*"]
 timeout_seconds = 90
 
 [advisors.fable]
@@ -24,7 +40,15 @@ model = "fable"
 effort = "high"
 skip_callers = []
 skip_models = ["*fable*"]
-timeout_seconds = 300
+timeout_seconds = 360
+
+[advisors.codex-astra]
+runner = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+skip_callers = ["codex"]
+skip_models = []
+timeout_seconds = 240
 
 [advisors.codex]
 runner = "codex"
@@ -32,13 +56,13 @@ model = "gpt-6.2-sol"
 effort = "high"
 skip_callers = ["codex"]
 skip_models = []
-timeout_seconds = 90
+timeout_seconds = 120
 
-[advisors.codex-astra]
-runner = "codex"
-model = "gpt-6.2-astra"
-effort = "high"
-skip_callers = ["codex"]
+[advisors.neon]
+runner = "agy"
+model = "gemini-4-neon"
+effort = "xhigh"
+skip_callers = ["agy"]
 skip_models = []
 timeout_seconds = 300
 
@@ -50,35 +74,52 @@ skip_callers = ["agy"]
 skip_models = []
 timeout_seconds = 300
 
-[advisors.neon]
-runner = "agy"
-model = "gemini-4-neon"
-effort = "high"
-skip_callers = ["agy"]
-skip_models = []
-timeout_seconds = 300
-
 [[routes]]
 name = "oracle"
-aliases = ["plan", "infra", "design", "architecture", "rfc", "prd", "stuck", "debug"]
-description = "Deep reasoning before an approach crystallizes, when stuck, or before declaring done"
-advisors = ["fable"]
+aliases = ["plan", "infra", "design", "architecture", "rfc", "prd"]
+description = "Upfront architecture and design critique before an approach crystallizes"
+advisors = ["opus", "neon", "codex-astra"]
 fanout = 1
 focus = "Challenge problem framing and layer ownership, check single-writer invariants and state-machine exits, propose simpler mechanisms, and name concrete falsifiable checks."
 
 [[routes]]
+name = "review"
+aliases = ["diff", "pr", "pre-commit", "audit"]
+description = "Single-advisor cross-family code review for diffs and pre-commit checks"
+advisors = ["neon", "codex-astra", "opus"]
+fanout = 1
+focus = "Find regressions, edge-case bugs, broken callers, concurrency/error-handling flaws, and missing tests introduced by this change. Cite path:line for every finding."
+
+[[routes]]
 name = "critic"
-aliases = ["adversarial", "red-team", "stress-test", "review"]
-description = "Adversarial review by two advisors from different providers, independently"
-advisors = ["codex-astra", "carbon"]
+aliases = ["adversarial", "red-team", "stress-test", "panel"]
+description = "Adversarial parallel review by two advisors from different providers"
+advisors = ["codex-astra", "neon", "opus"]
 fanout = 2
-focus = "Assume the work is wrong and find where: missed failure paths, unproven premises, invariants a crash or retry breaks. Cite path:line for every finding."
+effort = "xhigh"
+focus = "Assume the work is wrong and find where: missed failure paths, unproven premises, security or performance regressions, and invariants a crash or retry breaks. Cite path:line for every finding."
+
+[[routes]]
+name = "debug"
+aliases = ["stuck", "root-cause", "deep", "incident"]
+description = "Deep root-cause analysis when stuck in a debugging loop or chasing subtle regressions"
+advisors = ["fable", "codex-astra", "neon"]
+fanout = 1
+focus = "Question inherited assumptions, separate symptoms from root causes, identify subtle state or timing defects, and propose the smallest falsifying experiment."
+
+[[routes]]
+name = "frontend"
+aliases = ["ui", "css", "web", "layout"]
+description = "Frontend UI, layout, CSS, accessibility, and interactive component review"
+advisors = ["opus", "codex-astra", "carbon"]
+fanout = 1
+focus = "Inspect layout geometry, responsive overflow, visual hierarchy, accessibility, state synchronization, and console/runtime edge cases."
 
 [[routes]]
 name = "prose"
 aliases = ["writing", "docs", "copy", "text", "polish"]
 description = "Writing and polishing text: structure, rhythm, concision, wording"
-advisors = ["neon"]
+advisors = ["carbon", "opus", "codex-astra"]
 fanout = 1
 focus = "Evaluate argument structure, sentence rhythm, concision, and concrete wording. Flag throat-clearing, synonym rotation, and generic filler without flattening the author's voice."
 
@@ -86,9 +127,18 @@ focus = "Evaluate argument structure, sentence rhythm, concision, and concrete w
 name = "computer-use"
 aliases = ["cua", "gui", "browser", "ui-automation"]
 description = "Review GUI desktop control, browser automation, AppleScript, screenshots, and mouse/keyboard actions"
-advisors = ["codex"]
+advisors = ["opus", "codex-astra", "neon", "codex"]
 fanout = 1
 focus = "Verify window/focus races, HiDPI coordinate scaling, selector stability, and idempotent post-action state checks."
+
+[[routes]]
+name = "quick"
+aliases = ["fast", "sanity", "triage"]
+description = "Fast, low-latency sanity check for scoped changes or quick questions"
+advisors = ["sonnet", "codex", "neon"]
+fanout = 1
+effort = "medium"
+focus = "Give a fast, high-signal sanity check: flag only clear bugs, broken assumptions, or missing edge cases."
 """
 
 
@@ -115,6 +165,8 @@ class RouteSpec:
     aliases: tuple[str, ...] = ()
     description: str = ""
     focus: str = ""
+    effort: str = ""
+    distinct_runners: bool = True
 
 
 @dataclass(frozen=True)
@@ -218,6 +270,14 @@ def _parse_routes(raw_routes: Any, advisors: dict[str, AdvisorSpec]) -> tuple[Ro
             seen_names.add(alias)
         route_advisors = _str_tuple(r.get("advisors"), f"routes[{name}].advisors")
         _require_advisor_refs(route_advisors, advisors, f"routes[{name}].advisors")
+        raw_effort = str(r.get("effort", "")).strip().lower()
+        if raw_effort and raw_effort not in VALID_EFFORTS:
+            raise ConfigError(
+                f"routes[{name}].effort={raw_effort!r} is invalid. Expected one of: {', '.join(sorted(VALID_EFFORTS))}."
+            )
+        raw_distinct = r.get("distinct_runners", True)
+        if not isinstance(raw_distinct, bool):
+            raise ConfigError(f"routes[{name}].distinct_runners must be a boolean in config.toml.")
         routes.append(
             RouteSpec(
                 name=name,
@@ -226,6 +286,8 @@ def _parse_routes(raw_routes: Any, advisors: dict[str, AdvisorSpec]) -> tuple[Ro
                 aliases=aliases,
                 description=str(r.get("description", "")).strip(),
                 focus=str(r.get("focus", "")).strip(),
+                effort=raw_effort,
+                distinct_runners=raw_distinct,
             )
         )
     return tuple(routes)

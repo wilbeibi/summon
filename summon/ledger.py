@@ -80,6 +80,7 @@ class Ledger:
         advisor: str,
         runner: str,
         advisor_model: str,
+        advisor_effort: str = "",
         no_tools: bool,
         plan_path: str,
         question: str,
@@ -115,6 +116,8 @@ class Ledger:
             "exit_code": exit_code,
             "output": output[:MAX_STORED_OUTPUT_CHARS],
         }
+        if advisor_effort:
+            row["advisor_effort"] = advisor_effort
         if panel_status:
             row["panel_status"] = panel_status
         if error_message:
@@ -198,21 +201,66 @@ def collect_failures(rows: list[dict[str, Any]], limit: int = 20) -> dict[str, l
     return {"noise": noise[:cap], "misses": misses[:cap]}
 
 
-def advisor_stats(rows: list[dict[str, Any]], limit: int = 0) -> dict[str, dict[str, Any]]:
-    rated = {r["advice_id"] for r in rows if r.get("kind") == "rating" and r.get("advice_id")}
+def advisor_stats(rows: list[dict[str, Any]], limit: int = 0) -> list[dict[str, Any]]:
+    """Aggregate consult counts, median duration, and useful/noise rates by (route, advisor, model, effort)."""
+    latest_rating: dict[str, str] = {}
+    for r in rows:
+        if r.get("kind") == "rating" and r.get("advice_id"):
+            label = str(r.get("label") or "").strip().lower()
+            if label in ("useful", "noise"):
+                latest_rating[str(r["advice_id"])] = label
+
     calls = [r for r in rows if r.get("kind") == "consult" and r.get("status") in ("ok", "error", "timeout")]
-    stats: dict[str, dict[str, Any]] = {}
-    durations: dict[str, list[int]] = {}
     if limit > 0:
         calls = calls[-limit:]
+
+    buckets: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    durations: dict[tuple[str, str, str, str], list[int]] = {}
     for row in calls:
-        advisor = row.get("advisor", "?")
-        counts = stats.setdefault(advisor, {"ok": 0, "error": 0, "timeout": 0, "unrated": 0, "median_ms": None})
-        counts[row["status"]] += 1
-        if row["status"] == "ok":
-            counts["unrated"] += row.get("advice_id") not in rated
+        key = (
+            str(row.get("route") or ""),
+            str(row.get("advisor") or "?"),
+            str(row.get("advisor_model") or ""),
+            str(row.get("advisor_effort") or ""),
+        )
+        counts = buckets.setdefault(
+            key,
+            {
+                "route": key[0],
+                "advisor": key[1],
+                "model": key[2],
+                "effort": key[3],
+                "ok": 0,
+                "error": 0,
+                "timeout": 0,
+                "median_ms": None,
+                "useful": 0,
+                "noise": 0,
+                "unrated": 0,
+                "useful_rate": None,
+            },
+        )
+        status = row["status"]
+        counts[status] += 1
+        if status == "ok":
+            rating = latest_rating.get(str(row.get("advice_id") or ""))
+            if rating == "useful":
+                counts["useful"] += 1
+            elif rating == "noise":
+                counts["noise"] += 1
+            else:
+                counts["unrated"] += 1
             if isinstance(row.get("duration_ms"), int):
-                durations.setdefault(advisor, []).append(row["duration_ms"])
-    for advisor, times in durations.items():
-        stats[advisor]["median_ms"] = round(median(times))
-    return stats
+                durations.setdefault(key, []).append(row["duration_ms"])
+
+    out: list[dict[str, Any]] = []
+    for key in sorted(buckets):
+        entry = buckets[key]
+        times = durations.get(key)
+        if times:
+            entry["median_ms"] = round(median(times))
+        rated_total = entry["useful"] + entry["noise"]
+        if rated_total > 0:
+            entry["useful_rate"] = round(entry["useful"] / rated_total, 4)
+        out.append(entry)
+    return out

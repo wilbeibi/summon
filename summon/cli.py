@@ -14,7 +14,7 @@ from typing import Any
 from . import __version__
 from .adapters import ADAPTERS, RUNNER_ORDER, DoctorCheck, detect_caller_from_env
 from .bundle import CallerIdentity
-from .config import Config, ConfigError, config_dir, load_config
+from .config import VALID_EFFORTS, Config, ConfigError, config_dir, load_config
 from .engine import AdvisorResult, ConsultRequest, PanelResult, build_bundle_and_contract, execute_consultation, outcome_label
 from .ledger import Ledger, advisor_stats, collect_failures
 from .router import RouteDecision, RoutingContext, RoutingError, parse_target_list, resolve_route
@@ -52,8 +52,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_review = sub.add_parser("review", parents=[sub_globals], help="Run a read-only single or parallel review")
     p_review.add_argument("question", nargs="*", help="Question or review focus for the advisor")
-    p_review.add_argument("--topic", help="Task domain route or alias (e.g. oracle, critic, prose, computer-use)")
+    p_review.add_argument(
+        "--topic",
+        help="Task domain route or alias (e.g. oracle, review, critic, debug, frontend, prose, computer-use, quick)",
+    )
     p_review.add_argument("--to", action="append", default=[], help="Advisor ID(s), comma-separated or repeatable")
+    p_review.add_argument(
+        "--effort",
+        choices=sorted(VALID_EFFORTS),
+        default="",
+        help="Override reasoning effort for selected advisors (low, medium, high, xhigh, max)",
+    )
     p_review.add_argument("--plan", default="", help="Path to plan, diff, or text file (defaults to --no-tools)")
     p_review.add_argument("--caller", default="", help="Override auto-detected caller (agy, claude, codex, human)")
     p_review.add_argument("--model-hint", default="", help="Caller model name for skip_models self-exclusion")
@@ -72,7 +81,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_log.add_argument("-n", "--limit", type=int, help="Recent entries to show (default: 20, all calls for --stats)")
     view = p_log.add_mutually_exclusive_group()
     view.add_argument("--errors", action="store_true", help="List runner errors and timeouts")
-    view.add_argument("--stats", action="store_true", help="Show counts and median successful duration by advisor")
+    view.add_argument("--stats", action="store_true", help="Show counts, duration, and useful/noise rates by (route, advisor, model, effort)")
     view.add_argument("--failures", action="store_true", help="Report noise-rated advice and recorded misses")
 
     p_rate = sub.add_parser("rate", parents=[sub_globals], help="Record whether advice changed what was done")
@@ -209,6 +218,8 @@ def _cmd_routes(ns: argparse.Namespace, config: Config) -> int:
                 "aliases": list(r.aliases),
                 "advisors": list(r.advisors),
                 "fanout": r.fanout,
+                "effort": r.effort,
+                "distinct_runners": r.distinct_runners,
                 "description": r.description,
             }
             for r in config.routes
@@ -219,7 +230,8 @@ def _cmd_routes(ns: argparse.Namespace, config: Config) -> int:
         return 0
     if ns.plain:
         for r in config.routes:
-            print(f"{r.name}\tfanout={r.fanout}\t{','.join(r.advisors)}\t{r.description}")
+            effort_col = f"\teffort={r.effort}" if r.effort else ""
+            print(f"{r.name}\tfanout={r.fanout}{effort_col}\t{','.join(r.advisors)}\t{r.description}")
         return 0
 
     src = str(config.source_path) if config.source_path else "built-in defaults"
@@ -227,7 +239,12 @@ def _cmd_routes(ns: argparse.Namespace, config: Config) -> int:
     print("Task Routes:")
     for r in config.routes:
         aliases = f" (aliases: {', '.join(r.aliases)})" if r.aliases else ""
-        print(f"  - {r.name}{aliases}: {' -> '.join(r.advisors)} [fanout={r.fanout}]")
+        meta = [f"fanout={r.fanout}"]
+        if r.effort:
+            meta.append(f"effort={r.effort}")
+        if not r.distinct_runners and r.fanout > 1:
+            meta.append("distinct_runners=false")
+        print(f"  - {r.name}{aliases}: {' -> '.join(r.advisors)} [{', '.join(meta)}]")
         if r.description:
             print(f"      {r.description}")
     print("\nAdvisor Profiles:")
@@ -265,8 +282,26 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
         caller_model=identity.caller_model,
         explicit_to=parse_target_list(ns.to),
         explicit_topic=ns.topic,
+        effort_override=ns.effort,
     )
     decision = resolve_route(config, rctx)
+    if decision.self_fallback:
+        _eprint(
+            f"[summon] warning: all candidate advisors excluded caller={identity.caller}; "
+            f"falling back to {','.join(decision.advisor_ids)}.",
+            quiet=ns.quiet,
+        )
+    elif decision.route_name != "explicit" and identity.caller != "human" and not identity.caller_model:
+        unchecked = [
+            s.advisor_id for s in decision.advisors if s.runner == identity.caller and s.skip_models
+        ]
+        if unchecked:
+            _eprint(
+                f"[summon] note: caller={identity.caller} did not report --model-hint; "
+                f"cannot check skip_models for {', '.join(unchecked)} "
+                "(pass --model-hint <model> to avoid self-advising).",
+                quiet=ns.quiet,
+            )
     req = ConsultRequest(
         identity=identity,
         decision=decision,
@@ -293,7 +328,9 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
                 "route": decision.route_name,
                 "matched_by": decision.matched_by,
                 "advisors": list(decision.advisor_ids),
+                "efforts": {s.advisor_id: s.effort for s in decision.advisors},
                 "skipped": list(decision.skipped),
+                "self_fallback": decision.self_fallback,
                 "no_tools": no_tools,
                 "cwd": identity.cwd,
                 "contract": display_contract,
@@ -304,8 +341,9 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             mode = "no-tools" if no_tools else "repo-readonly"
+            adv_summary = ",".join(f"{s.advisor_id}@{s.effort}" for s in decision.advisors)
             print(
-                f"# Route: {decision.route_name} ({decision.matched_by}) -> {','.join(decision.advisor_ids)} [{mode}]\n"
+                f"# Route: {decision.route_name} ({decision.matched_by}) -> {adv_summary} [{mode}]\n"
                 f"# Caller: {identity.caller}; cwd: {identity.cwd}\n"
             )
             for aid, note in advisor_notes.items():
@@ -317,7 +355,7 @@ def _cmd_review(ns: argparse.Namespace, config: Config, ledger: Ledger) -> int:
             print(bundle)
         return 0
 
-    adv_labels = ", ".join(f"{s.advisor_id}({s.runner}:{s.model})" for s in decision.advisors)
+    adv_labels = ", ".join(f"{s.advisor_id}({s.runner}:{s.model}@{s.effort})" for s in decision.advisors)
     mode_tag = "plan/no-tools" if no_tools else "repo-readonly"
     _eprint(
         f"[summon] route={decision.route_name} ({decision.matched_by}) -> [{adv_labels}] mode={mode_tag} cwd={identity.cwd}",
@@ -425,20 +463,49 @@ def _print_failures(report: dict[str, list[dict[str, Any]]]) -> None:
         print(f"  {r['at']}  {r['miss_id']}  {r['caller']}  {r['cwd']}  {r['note'][:120]}")
 
 
+def _print_stats(stats: list[dict[str, Any]]) -> None:
+    if not stats:
+        print("No consultations recorded yet.")
+        return
+    headers = ("route", "advisor", "model", "effort", "ok", "error", "timeout", "median_ms", "useful", "noise", "unrated", "useful%")
+    formatted_rows = [
+        (
+            entry["route"] or "-",
+            entry["advisor"] or "-",
+            entry["model"] or "-",
+            entry["effort"] or "-",
+            str(entry["ok"]),
+            str(entry["error"]),
+            str(entry["timeout"]),
+            str(entry["median_ms"]) if entry["median_ms"] is not None else "-",
+            str(entry["useful"]),
+            str(entry["noise"]),
+            str(entry["unrated"]),
+            f"{round(entry['useful_rate'] * 100)}%" if entry["useful_rate"] is not None else "-",
+        )
+        for entry in stats
+    ]
+    widths = [max(len(h), *(len(row[i]) for row in formatted_rows)) for i, h in enumerate(headers)]
+
+    def fmt_row(cols: tuple[str, ...]) -> str:
+        return "  ".join(
+            cols[i].ljust(widths[i]) if i < 4 else cols[i].rjust(widths[i])
+            for i in range(len(cols))
+        )
+
+    print(fmt_row(headers))
+    for row in formatted_rows:
+        print(fmt_row(row))
+
+
 def _cmd_log(ns: argparse.Namespace, ledger: Ledger) -> int:
     rows = ledger.read_events(limit=0)
     if ns.stats:
         stats = advisor_stats(rows, limit=ns.limit or 0)
         if ns.json:
-            print(json.dumps(stats, indent=2))
+            print(json.dumps(stats, ensure_ascii=False, indent=2))
         else:
-            print(f"{'advisor':<16} {'ok':>6} {'error':>6} {'timeout':>8} {'median_ms':>12} {'unrated':>8}")
-            for advisor, counts in sorted(stats.items()):
-                duration = counts["median_ms"]
-                print(
-                    f"{advisor:<16} {counts['ok']:>6} {counts['error']:>6} {counts['timeout']:>8} "
-                    f"{duration if duration is not None else '-':>12} {counts['unrated']:>8}"
-                )
+            _print_stats(stats)
         return 0
     limit = 20 if ns.limit is None else ns.limit
     if ns.failures:

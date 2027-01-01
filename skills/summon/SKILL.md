@@ -18,18 +18,29 @@ Treat the text after `/summon` (Claude Code or Antigravity) or `$summon` (Codex)
 
 Choose the route that fits the task. The built-in routes are:
 
-1. **Before an approach crystallizes, when stuck, or before declaring done (`--topic oracle`, alias `plan` / `infra`)**:
-   Ask the oracle (Fable by default) to stress-test problem framing, single-writer invariants, state-machine exits, and simpler mechanisms.
-2. **When the work needs an adversarial review (`--topic critic`, alias `adversarial`)**:
-   Two non-Claude advisors (`codex-astra` + `carbon` by default) review independently in parallel.
-3. **Before shipping prose or documentation (`--topic prose`)**:
-   Check structure, rhythm, and concision.
-4. **When reviewing GUI, browser, or desktop automation (`--topic computer-use`)**:
-   Check focus races, coordinate scaling, selector stability, and post-action state checks.
+1. **Before an approach crystallizes (`--topic oracle`, alias `plan` / `design` / `infra`)**:
+   Upfront architecture and design critique (`opus` → `neon` → `codex-astra`).
+2. **Before committing or opening a PR (`--topic review`, alias `diff` / `pr` / `pre-commit`)**:
+   Fast single-advisor cross-family diff review (`neon` `xhigh` → `codex-astra` → `opus`).
+3. **When the work needs an adversarial review (`--topic critic`, alias `adversarial` / `red-team`)**:
+   Two advisors from distinct providers review in parallel at `xhigh` effort (`codex-astra` + `neon` / `opus`).
+4. **When stuck in a debugging loop or chasing subtle regressions (`--topic debug`, alias `stuck` / `deep`)**:
+   Deep root-cause escalation (`fable` → `codex-astra` → `neon`).
+5. **When reviewing web UI, CSS, layout, or accessibility (`--topic frontend`, alias `ui` / `css`)**:
+   Frontend layout and visual craft review (`opus` → `codex-astra` → `carbon`).
+6. **Before shipping prose or documentation (`--topic prose`, alias `writing` / `docs`)**:
+   Check structure, rhythm, and concision (`carbon` → `opus` → `codex-astra`).
+7. **When reviewing GUI, browser, or desktop automation (`--topic computer-use`, alias `cua` / `gui`)**:
+   Check focus races, coordinate scaling, selector stability, and post-action state checks (`opus` → `codex-astra` → `neon` → `codex`).
+8. **For a fast, low-latency sanity check (`--topic quick`, alias `fast` / `sanity`)**:
+   Scoped `medium`-effort pass (`sonnet` → `codex` → `neon`).
+
+Always pass `--model-hint <your active model>` (for example `--model-hint claude-opus-5-6`, `--model-hint claude-fable-5-2`, `--model-hint gpt-6.3-astra`, or `--model-hint gemini-4-neon`) so `skip_models` reliably excludes your own model family. Pass `--effort <low|medium|high|xhigh|max>` when the user asks for lighter or deeper reasoning than the route default.
 
 ```bash
-summon review --topic plan --plan PLAN.md "Check controls, invariants, and edge cases"
-summon review --to fable,codex-astra --plan DESIGN.md "Stress-test invariants"
+summon review --topic plan --model-hint claude-opus-5-6 --plan PLAN.md "Check controls, invariants, and edge cases"
+summon review --topic review --model-hint gpt-6.3-astra --plan /tmp/change.diff --with-tools "Check for regressions before commit"
+summon review --to opus,codex-astra --effort xhigh --plan DESIGN.md "Stress-test invariants"
 ```
 
 Use `--stream` for long panels. Share completed answers while waiting for the remaining advisors.
@@ -89,5 +100,5 @@ summon miss "agent: deploy failed on the stale lock; no review ran before the ch
 
 - Start the note with who decided: `user:` or `agent:`. Say what went wrong, not who to blame.
 - Recording is a local append with zero model calls. Run it directly, without asking.
-- `summon log --stats` summarizes calls by advisor. `summon log --errors` shows errors and timeouts.
+- `summon log --stats` summarizes calls, median latency, and `useful`/`noise` rates by `(route, advisor, model, effort)`. `summon log --errors` shows errors and timeouts.
 - `summon log --failures` lists noise-rated advice and recorded misses.
