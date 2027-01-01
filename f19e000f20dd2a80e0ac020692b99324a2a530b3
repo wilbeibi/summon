@@ -1,0 +1,37 @@
+DESIGN.md
+  s_8951639a20f749::t_5d9dcfb3059a75 77
+README.md
+  s_8951639a20f749::t_9a8d4241b7abca 14,22,25,28,75,104,124-126,151
+SPEC.md
+  s_8951639a20f749::t_35e0b9d0641170 19,26,77,101
+config.example.toml
+  s_8951639a20f749::t_dfe903e6f76529 1-3,5-11,16,38,40,42-44,49,56-65,67,70,74-81,84-88,90-93,96-98,100-101,103-105,109-110,112,115-116,118-129
+skills/summon/SKILL.md
+  s_8951639a20f749::t_1799b5a26cdffe 12,20-23,41
+summon/adapters.py
+  s_8951639a20f749::t_d0f5071412ba36 111-114,396-413
+summon/cli.py
+  s_8951639a20f749::t_2065680d8dae84 58,143,681,878-880
+summon/config.py
+  s_8951639a20f749::t_34364bcc2ae6a9 21,43,45,47-49,54,61-70,72,75,79-86,89-93,95-98,101-103,105-106,108-110,114-115,117,120-121,123-134
+tests/fixtures/keyword-routes.toml
+  s_8951639a20f749::t_7821bd2fc17abf 1-112
+tests/test_summon.py
+  s_8951639a20f749::t_332cbe51ed6fa7 13,27,77,193,234,369,462,618,673,755,850-889,1042,1081
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f19e000f20dd2a80e0ac020692b99324a2a530b3",
+  "prompts": {},
+  "sessions": {
+    "s_8951639a20f749": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f9c12927-da17-4816-a093-2011851e6360",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Hongyi Shen <wilbeibi@gmail.com>"
+    }
+  }
+}

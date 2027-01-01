@@ -1,0 +1,25 @@
+SPEC.md
+  s_a75549667b699d::t_be5822e71e3ddc 42
+summon/engine.py
+  s_a75549667b699d::t_22299e64b5efc6 359-368,370,407
+summon/ledger.py
+  s_a75549667b699d::t_b6d9cf768c1f2b 94,128-129
+tests/test_summon.py
+  s_a75549667b699d::t_f8def7597a8201 8,320-353
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcb93ee812321baed85742877546c4b5f86d6cc4",
+  "prompts": {},
+  "sessions": {
+    "s_a75549667b699d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1f410b31-d8f3-4820-9500-fed6a89d009f",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Hongyi Shen <wilbeibi@gmail.com>"
+    }
+  }
+}
