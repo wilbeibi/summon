@@ -233,6 +233,7 @@ advisors = ["opus", "codex-astra", "neon"]
 [advisors.opus]
 runner = "claude"
 model = "opus"
+skip_models = ["*opus*"]
 [advisors.codex-astra]
 runner = "codex"
 model = "gpt-6.3-astra"
@@ -249,6 +250,10 @@ fanout = 1
 name = "opus-only"
 advisors = ["opus"]
 fanout = 1
+[[routes]]
+name = "critic"
+advisors = ["codex-astra", "neon", "opus"]
+fanout = 2
 """
         )
         oracle = resolve_route(cfg, RoutingContext(caller="codex", explicit_topic="oracle"))
@@ -257,6 +262,11 @@ fanout = 1
         opus_only = resolve_route(cfg, RoutingContext(caller="codex", explicit_topic="opus-only"))
         self.assertEqual(opus_only.advisor_ids, ("opus",))
         self.assertEqual(opus_only.skipped, ())
+        critic = resolve_route(
+            cfg, RoutingContext(caller="claude", caller_model="claude-opus-5-6", explicit_topic="critic")
+        )
+        self.assertEqual(critic.advisor_ids, ("codex-astra", "neon"))
+        self.assertEqual(critic.skipped, ())
 
     def test_effort_override_and_validation(self) -> None:
         cfg = parse_config(
@@ -323,25 +333,30 @@ class RunnerCostAndIsolationTests(unittest.TestCase):
             denied = json.loads(a_argv[a_argv.index("--settings") + 1])["permissions"]["deny"]
             self.assertEqual(set(denied), {"command(*)", "write_file(/)", "read_file(/)"})
 
-            # Unverified efforts clamp per runner so a panel-wide --effort cannot break a CLI.
+            # Effort ceilings verified on real CLIs: codex and claude accept xhigh/max; agy clamps max -> xhigh.
             max_cfg = parse_config(
                 '[defaults]\nadvisors = ["astra"]\n'
                 '[advisors.astra]\nrunner="codex"\nmodel="gpt-6.3-astra"\neffort="max"\n'
                 '[advisors.opus]\nrunner="claude"\nmodel="opus"\neffort="xhigh"\n'
+                '[advisors.opus_max]\nrunner="claude"\nmodel="opus"\neffort="max"\n'
                 '[advisors.neon]\nrunner="agy"\nmodel="gemini-4-neon"\neffort="max"\n'
             )
             x_argv, _, _ = get_adapter("codex").build_command(
                 max_cfg.advisors["astra"], "SYS", "BUNDLE", "/tmp", 60
             )
-            self.assertEqual(x_argv[x_argv.index("--effort") + 1], "high")
+            self.assertEqual(x_argv[x_argv.index("--effort") + 1], "max")
             c_argv, _, _ = get_adapter("claude").build_command(
                 max_cfg.advisors["opus"], "SYS", "BUNDLE", "/tmp", 60
             )
-            self.assertEqual(c_argv[c_argv.index("--effort") + 1], "high")
+            self.assertEqual(c_argv[c_argv.index("--effort") + 1], "xhigh")
+            c_max, _, _ = get_adapter("claude").build_command(
+                max_cfg.advisors["opus_max"], "SYS", "BUNDLE", "/tmp", 60
+            )
+            self.assertEqual(c_max[c_max.index("--effort") + 1], "max")
             a_max, _, _ = get_adapter("agy").build_command(
                 max_cfg.advisors["neon"], "SYS", "BUNDLE", "/tmp", 60
             )
-            self.assertEqual(a_max[a_max.index("--effort") + 1], "high")
+            self.assertEqual(a_max[a_max.index("--effort") + 1], "xhigh")
         finally:
             if old_key is None:
                 os.environ.pop("ANTHROPIC_API_KEY", None)
@@ -897,6 +912,7 @@ class CliAndDoctorBoundaryTests(unittest.TestCase):
                 ("agy", ["--topic", "prose"], ["opus"], {"opus": "high"}),
                 ("agy", ["--topic", "cua"], ["opus"], {"opus": "high"}),
                 ("codex", ["--topic", "critic", "--effort", "xhigh"], ["neon", "opus"], {"neon": "xhigh", "opus": "xhigh"}),
+                ("codex", ["--topic", "critic", "--effort", "max"], ["neon", "opus"], {"neon": "xhigh", "opus": "max"}),
             ]
             for caller, flags, want_advisors, want_efforts in cases:
                 with self.subTest(caller=caller, flags=flags):
@@ -1285,17 +1301,37 @@ class FailureCollectionTests(unittest.TestCase):
     def test_consult_records_effective_effort_in_ledger(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            fake_claude = root / "claude"
-            fake_claude.write_text("#!/bin/sh\necho 'VERDICT: PROCEED. Looks clean.'\n", encoding="utf-8")
-            fake_claude.chmod(0o755)
-            env = _clean_env(PATH=f"{tmp}:/usr/bin:/bin", SUMMON_STATE_DIR=tmp, SUMMON_CONFIG_DIR=tmp)
-            run = subprocess.run(
-                [sys.executable, BIN_SUMMON, "review", "--to", "opus", "--effort", "max", "check"],
-                capture_output=True, text=True, env=env, cwd=tmp, stdin=subprocess.DEVNULL,
+            capture_script = (
+                "#!/bin/sh\n"
+                "prev=''\n"
+                "for arg in \"$@\"; do\n"
+                "  if [ \"$prev\" = '--effort' ]; then printf '%s' \"$arg\" > \"$SUMMON_TEST_EFFORT_FILE\"; fi\n"
+                "  prev=\"$arg\"\n"
+                "done\n"
+                "echo 'VERDICT: PROCEED. Looks clean.'\n"
             )
-            self.assertEqual(run.returncode, 0, run.stderr)
-            row = json.loads((root / "events.jsonl").read_text(encoding="utf-8").splitlines()[0])
-            self.assertEqual(row["advisor_effort"], "max")
+            for name in ("claude", "agy"):
+                fake = root / name
+                fake.write_text(capture_script, encoding="utf-8")
+                fake.chmod(0o755)
+
+            for advisor, requested, want in (("opus", "max", "max"), ("neon", "max", "xhigh")):
+                with self.subTest(advisor=advisor, requested=requested):
+                    effort_file = root / f"{advisor}.effort"
+                    env = _clean_env(
+                        PATH=f"{tmp}:/usr/bin:/bin",
+                        SUMMON_STATE_DIR=tmp,
+                        SUMMON_CONFIG_DIR=tmp,
+                        SUMMON_TEST_EFFORT_FILE=str(effort_file),
+                    )
+                    run = subprocess.run(
+                        [sys.executable, BIN_SUMMON, "review", "--to", advisor, "--effort", requested, "check"],
+                        capture_output=True, text=True, env=env, cwd=tmp, stdin=subprocess.DEVNULL,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    rows = [json.loads(line) for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+                    self.assertEqual(effort_file.read_text(encoding="utf-8"), want)
+                    self.assertEqual(rows[-1]["advisor_effort"], want)
 
     def test_rate_and_miss_feed_the_failure_report(self) -> None:
         # Oracle: SPEC.md Section 4 (failure report = advice whose newest rating is noise + recorded misses;

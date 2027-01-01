@@ -16,22 +16,17 @@ from .config import AdvisorSpec
 
 _AGY_SIGNED_OUT_RE = re.compile(r"please (?:sign|log) in|not (?:signed|logged) in", re.IGNORECASE)
 
-# Efforts each CLI may receive. Values outside the set clamp to "high".
-# codex: original allowlist; "max" was never verified and stays clamped.
-# claude: "xhigh"/"max" are unverified, so a panel-wide --effort cannot break claude:opus.
-# agy: "xhigh" is the built-in neon default; doctor checks that `agy models` offers model-effort.
-_RUNNER_EFFORTS = {
-    "claude": frozenset({"low", "medium", "high"}),
-    "codex": frozenset({"low", "medium", "high", "xhigh"}),
-    "agy": frozenset({"low", "medium", "high", "xhigh"}),
+# Per-runner effort ceilings verified against installed CLIs:
+# claude 2.1.358 and codex-cli 0.180.0 accept low, medium, high, xhigh, and max.
+# agy models top out at xhigh (gemini-4-neon) or high (gemini-4-carbon); clamping max -> xhigh
+# keeps neon at its highest tier on panel-wide --effort max while doctor still catches missing tiers.
+_RUNNER_EFFORT_CLAMP = {
+    ("agy", "max"): "xhigh",
 }
 
 
 def cli_effort(runner: str, effort: str) -> str:
-    allowed = _RUNNER_EFFORTS.get(runner)
-    if allowed is None or effort in allowed:
-        return effort
-    return "high"
+    return _RUNNER_EFFORT_CLAMP.get((runner, effort), effort)
 
 
 @dataclass(frozen=True)

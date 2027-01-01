@@ -82,10 +82,9 @@ A review is meant to run only when a person asks: the user types `/summon` or `$
 4. **Caller auto-detection**:
    - Pure environment-variable check: `ANTIGRAVITY_CONVERSATION_ID` (`agy`), `CODEX_THREAD_ID` (`codex`), `CLAUDECODE` / `CLAUDE_CODE_SESSION_ID` (`claude`). No PID-tree crawling or transcript reads.
    - Caller model for `skip_models`: `--model-hint`, then `SUMMON_CALLER_MODEL`, then ambient `ANTHROPIC_MODEL` when Claude Code is detected. `SUMMON_CALLER_MODEL` still applies when `--caller` is set outside that harness.
-5. **Effort flags** (not re-probed on this change; `claude`, `codex`, and `agy` were not installed):
-   - `codex exec --effort` accepts `low`, `medium`, `high`, and `xhigh`. `max` is unverified, so `CodexAdapter` clamps any other value, including `max`, to `high`.
-   - `claude -p --effort xhigh` and `--effort max` are unverified. `ClaudeAdapter` clamps those values to `high` so a panel-wide `--effort xhigh` cannot break `claude:opus`.
-   - `agy --effort xhigh` is the built-in `neon` default and is passed through. `agy --effort max` is unverified and clamps to `high`. `summon doctor` checks `agy models` for `model` or `model-effort`, and fails when the listing is effort-suffixed but the configured tier is absent.
+5. **Effort flags** (verified on `claude 2.1.358`, `codex-cli 0.180.0`, and `agy`):
+   - `claude -p --effort` and `codex exec --effort` both accept `low`, `medium`, `high`, `xhigh`, and `max` and pass them through unchanged.
+   - `agy --effort` accepts `low`, `medium`, `high`, and `xhigh` on `gemini-4-neon` (no `max`), and `low`, `medium`, and `high` on `gemini-4-carbon`. `AgyAdapter` clamps `max` to `xhigh` so a panel-wide `--effort max` runs `neon` at its highest tier instead of failing. Route resolution applies the same effective effort up front so `--dry-run`, stderr, and `events.jsonl` always record the effort actually sent. `summon doctor` checks `agy models` for `model` or `model-effort`, and fails when the listing is effort-suffixed but the configured tier is absent.
 
 ---
 

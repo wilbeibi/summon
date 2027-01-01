@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import difflib
 from fnmatch import fnmatchcase
 
+from .adapters import cli_effort
 from .config import VALID_EFFORTS, AdvisorSpec, Config, RouteSpec
 
 
@@ -131,20 +132,17 @@ def _pick_advisors(
     """Select up to `fanout` advisors from the route, spilling to defaults only when the route cannot fill."""
     seen_backends: set[tuple[str, str]] = set()
     skipped_self: list[str] = []
-    route_stop = (lambda ids: len(ids) >= 1) if fanout == 1 else None
+
+    def panel_filled(ids: list[str]) -> bool:
+        return len(ids) >= fanout and (fanout == 1 or _runner_count(config, ids) >= fanout)
+
     route_eligible = _collect_eligible(
-        candidates, config, caller, caller_model, seen_backends, skipped_self, stop_when=route_stop
+        candidates, config, caller, caller_model, seen_backends, skipped_self, stop_when=panel_filled
     )
 
     default_eligible: list[str] = []
     if len(route_eligible) < fanout:
         defaults = [adv_id for adv_id in config.default_advisors if adv_id not in candidates]
-
-        def defaults_done(combined: list[str]) -> bool:
-            if len(combined) < fanout:
-                return False
-            return fanout == 1 or _runner_count(config, combined) >= fanout
-
         default_eligible = _collect_eligible(
             defaults,
             config,
@@ -152,7 +150,7 @@ def _pick_advisors(
             caller_model,
             seen_backends,
             skipped_self,
-            stop_when=defaults_done,
+            stop_when=panel_filled,
             already=route_eligible,
         )
 
@@ -171,6 +169,11 @@ def _require_route(topic: str, config: Config) -> RouteSpec:
     raise RoutingError(f"unknown topic {topic!r}.{hint}")
 
 
+def _effective_advisor(spec: AdvisorSpec, effort_override: str) -> AdvisorSpec:
+    effective = cli_effort(spec.runner, effort_override or spec.effort)
+    return replace(spec, effort=effective) if effective != spec.effort else spec
+
+
 def _build_decision(
     route_name: str,
     matched_by: str,
@@ -180,12 +183,9 @@ def _build_decision(
     candidates: tuple[str, ...],
     skipped: tuple[str, ...] = (),
     *,
-    cli_effort: str = "",
+    effort_override: str = "",
 ) -> RouteDecision:
-    advisors = tuple(
-        replace(config.advisors[a], effort=cli_effort) if cli_effort and cli_effort != config.advisors[a].effort else config.advisors[a]
-        for a in selected_ids
-    )
+    advisors = tuple(_effective_advisor(config.advisors[a], effort_override) for a in selected_ids)
     return RouteDecision(
         route_name=route_name,
         matched_by=matched_by,
@@ -199,8 +199,8 @@ def _build_decision(
 
 def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
     caller = (ctx.caller or "human").strip().lower()
-    cli_effort = (ctx.effort_override or "").strip().lower()
-    if cli_effort and cli_effort not in VALID_EFFORTS:
+    effort_override = (ctx.effort_override or "").strip().lower()
+    if effort_override and effort_override not in VALID_EFFORTS:
         raise RoutingError(
             f"unknown effort {ctx.effort_override!r}. Expected one of: {', '.join(sorted(VALID_EFFORTS))}."
         )
@@ -227,7 +227,7 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
             config=config,
             focus=focus,
             candidates=chosen,
-            cli_effort=cli_effort,
+            effort_override=effort_override,
         )
 
     if ctx.explicit_topic:
@@ -247,7 +247,7 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
             focus=route.focus,
             candidates=route.advisors,
             skipped=skipped,
-            cli_effort=cli_effort,
+            effort_override=effort_override,
         )
 
     chosen, skipped = _pick_advisors(config.default_advisors, config, caller, ctx.caller_model, fanout=1)
@@ -259,5 +259,5 @@ def resolve_route(config: Config, ctx: RoutingContext) -> RouteDecision:
         focus="",
         candidates=config.default_advisors,
         skipped=skipped,
-        cli_effort=cli_effort,
+        effort_override=effort_override,
     )
