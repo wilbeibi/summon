@@ -87,7 +87,7 @@ summon keeps an append-only ledger so you can see where reviews helped and where
 
 ## Preset Config
 
-High-ROI knobs from [config.example.toml](config.example.toml) (`~/.config/summon/config.toml` overrides defaults):
+High-ROI knobs from [config.example.toml](config.example.toml) (a `~/.config/summon/config.toml` replaces the built-in defaults; it is not merged with them):
 
 ```toml
 [advisors.opus]

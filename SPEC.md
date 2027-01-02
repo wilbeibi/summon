@@ -28,7 +28,8 @@ The loader ignores keys it does not know. Keys from older versions (`[stop_hook]
 1. **Explicit target(s) (`--to a[,b,...]`)**: comma-separated or repeated `--to` selects an ordered advisor set (e.g., `--to opus,codex-astra`). Explicit targets bypass `skip_callers`/`skip_models`. Two targets with the same `runner:model` count once.
 2. **Topic (`--topic <route or alias>`)**: `resolve_route` walks `route.advisors` first. It skips entries whose `skip_callers` or `skip_models` match the caller. Caller model precedence is `--model-hint`, then `SUMMON_CALLER_MODEL`, then ambient `ANTHROPIC_MODEL` when the detected caller is `claude`. When `fanout > 1`, it prefers distinct `runner` providers among the route's eligible advisors and fills any remaining slots from that same route list. It consults `defaults.advisors` only when the route itself has fewer than `fanout` eligible advisors. `skipped` lists only advisors evaluated before the panel was filled. If every candidate is self-excluded, it falls back to `route.advisors[0]` and warns on stderr.
 3. **Neither**: the first eligible advisor from `defaults.advisors`, fanout 1.
-4. **Effort**: `--effort` overrides `advisor.effort`. Each adapter then maps that value onto the efforts its CLI is allowed to receive; see `DESIGN.md` Section 5.
+4. **Timeout**: `--timeout` overrides the cap for one call. Otherwise an advisor uses its own `timeout_seconds`, then `[defaults].timeout_seconds`, then the built-in 1800 s. The built-in config sets neither.
+5. **Effort**: `--effort` overrides `advisor.effort`. Each adapter then maps that value onto the efforts its CLI is allowed to receive; see `DESIGN.md` Section 5.
 
 An unknown topic, advisor, or effort exits `2` with suggestions or valid choices.
 

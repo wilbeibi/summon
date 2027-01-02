@@ -2,6 +2,11 @@
 # Copy to ~/.config/summon/config.toml and adjust. A config file replaces the
 # defaults entirely; it is not merged with them.
 #
+# timeout_seconds caps one advisor call and defaults to 1800 (30 minutes). It guards
+# against a hung advisor and is not an estimate of review time, so this file does
+# not set it. Add it under [defaults] for every advisor, or in one advisor block,
+# only when a host needs another value.
+#
 # skip_callers excludes an advisor whenever the caller runs that CLI;
 # skip_models excludes it only when the caller reports a matching model via
 # --model-hint (or ANTHROPIC_MODEL / SUMMON_CALLER_MODEL).
@@ -12,7 +17,6 @@ version = 1
 
 [defaults]
 advisors = ["opus", "codex-astra", "neon"]
-timeout_seconds = 120
 
 [advisors.opus]
 runner = "claude"
@@ -20,7 +24,6 @@ model = "opus"
 effort = "high"
 skip_callers = []
 skip_models = ["*opus*"]
-timeout_seconds = 240
 
 [advisors.sonnet]
 runner = "claude"
@@ -28,7 +31,6 @@ model = "sonnet"
 effort = "medium"
 skip_callers = []
 skip_models = ["*sonnet*"]
-timeout_seconds = 90
 
 [advisors.fable]
 runner = "claude"
@@ -36,7 +38,6 @@ model = "fable"
 effort = "high"
 skip_callers = []
 skip_models = ["*fable*"]
-timeout_seconds = 360
 
 [advisors.codex-astra]
 runner = "codex"
@@ -44,7 +45,6 @@ model = "gpt-6.3-astra"
 effort = "high"
 skip_callers = ["codex"]
 skip_models = []
-timeout_seconds = 240
 
 [advisors.codex]
 runner = "codex"
@@ -52,7 +52,6 @@ model = "gpt-6.2-sol"
 effort = "high"
 skip_callers = ["codex"]
 skip_models = []
-timeout_seconds = 120
 
 [advisors.neon]
 runner = "agy"
@@ -60,7 +59,6 @@ model = "gemini-4-neon"
 effort = "xhigh"
 skip_callers = ["agy"]
 skip_models = []
-timeout_seconds = 300
 
 [advisors.carbon]
 runner = "agy"
@@ -68,7 +66,6 @@ model = "gemini-4-carbon"
 effort = "high"
 skip_callers = ["agy"]
 skip_models = []
-timeout_seconds = 300
 
 [[routes]]
 name = "oracle"

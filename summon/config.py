@@ -10,13 +10,16 @@ from typing import Any
 
 VALID_RUNNERS = frozenset({"codex", "claude", "agy"})
 VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+# The one timeout default. It guards against a hung advisor; it is not an estimate of how long a
+# review takes, and a review cut off at the cap returns nothing. A config file sets its own value
+# under [defaults] or in one advisor block only when a host needs another one.
+DEFAULT_TIMEOUT_SECONDS = 1800
 
 DEFAULT_CONFIG_TOML = """\
 version = 1
 
 [defaults]
 advisors = ["opus", "codex-astra", "neon"]
-timeout_seconds = 120
 
 [advisors.opus]
 runner = "claude"
@@ -24,7 +27,6 @@ model = "opus"
 effort = "high"
 skip_callers = []
 skip_models = ["*opus*"]
-timeout_seconds = 240
 
 [advisors.sonnet]
 runner = "claude"
@@ -32,7 +34,6 @@ model = "sonnet"
 effort = "medium"
 skip_callers = []
 skip_models = ["*sonnet*"]
-timeout_seconds = 90
 
 [advisors.fable]
 runner = "claude"
@@ -40,7 +41,6 @@ model = "fable"
 effort = "high"
 skip_callers = []
 skip_models = ["*fable*"]
-timeout_seconds = 360
 
 [advisors.codex-astra]
 runner = "codex"
@@ -48,7 +48,6 @@ model = "gpt-6.3-astra"
 effort = "high"
 skip_callers = ["codex"]
 skip_models = []
-timeout_seconds = 240
 
 [advisors.codex]
 runner = "codex"
@@ -56,7 +55,6 @@ model = "gpt-6.2-sol"
 effort = "high"
 skip_callers = ["codex"]
 skip_models = []
-timeout_seconds = 120
 
 [advisors.neon]
 runner = "agy"
@@ -64,7 +62,6 @@ model = "gemini-4-neon"
 effort = "xhigh"
 skip_callers = ["agy"]
 skip_models = []
-timeout_seconds = 300
 
 [advisors.carbon]
 runner = "agy"
@@ -72,7 +69,6 @@ model = "gemini-4-carbon"
 effort = "high"
 skip_callers = ["agy"]
 skip_models = []
-timeout_seconds = 300
 
 [[routes]]
 name = "oracle"
@@ -128,7 +124,7 @@ class AdvisorSpec:
     effort: str = "high"
     skip_callers: tuple[str, ...] = ()
     skip_models: tuple[str, ...] = ()
-    timeout_seconds: int = 90
+    timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -146,7 +142,7 @@ class Config:
     advisors: dict[str, AdvisorSpec]
     routes: tuple[RouteSpec, ...]
     default_advisors: tuple[str, ...]
-    default_timeout_seconds: int = 90
+    default_timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
     source_path: Path | None = None
 
 
@@ -263,7 +259,7 @@ def parse_config(raw_toml: str, source_path: Path | None = None) -> Config:
         raise ConfigError(f"invalid TOML syntax{loc}: {exc}. Fix syntax or inspect config.example.toml.") from exc
 
     defaults_tbl = data.get("defaults") or {}
-    default_timeout = int(defaults_tbl.get("timeout_seconds", 90))
+    default_timeout = int(defaults_tbl.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
     if default_timeout <= 0:
         raise ConfigError("defaults.timeout_seconds must be positive.")
 
