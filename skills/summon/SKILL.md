@@ -26,6 +26,7 @@ summon review --topic critic --model-hint <active-model> --stream "Stress-test f
 
 - `--plan` turns repo tools off; add `--with-tools` to let the advisor read the repository. Claude and Antigravity advisors cannot run `git`, so pass diffs via `--plan`.
 - `summon` never cuts a prompt. If it exits because the input is too large, nothing was sent: split by path and state what was reviewed separately.
+- A review can run for up to 30 minutes. Do not pass `--timeout` to fit a shell limit. Start a long review in the background, or let your shell tool move it there. Then wait for it; do not stop it. With a panel, add `--stream` so finished answers print while a slow advisor runs.
 
 ## Failures & Weighing Advice
 
